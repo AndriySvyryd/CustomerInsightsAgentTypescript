@@ -1,9 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
-import { RotateCw, Database, Clock } from "lucide-react";
+import { RotateCw, Database, Clock, TrendingUp, AlertCircle, CheckCircle, Activity } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import { useWebSocket } from "@/hooks/useWebSocket";
 import { useEffect, useState } from "react";
+import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, PieChart, Pie, Cell, BarChart, Bar, ResponsiveContainer } from "recharts";
 
 interface CrawlingProgressProps {
   sessionId: string;
@@ -37,6 +38,11 @@ export default function CrawlingProgress({ sessionId }: CrawlingProgressProps) {
   ]);
   const [startTime] = useState(new Date());
   const [duration, setDuration] = useState(0);
+  const [progressHistory, setProgressHistory] = useState<Array<{time: string, comments: number, pages: number}>>([]);
+  const [crawlingRate, setCrawlingRate] = useState(0);
+  const [currentlyProcessing, setCurrentlyProcessing] = useState<string>('');
+  const [successfulUrls, setSuccessfulUrls] = useState<string[]>([]);
+  const [failedUrls, setFailedUrls] = useState<string[]>([]);
 
   const { data: stats, refetch } = useQuery<CrawlStats>({
     queryKey: ['/api/sessions', sessionId, 'stats'],
@@ -60,6 +66,16 @@ export default function CrawlingProgress({ sessionId }: CrawlingProgressProps) {
       if (message.type === 'progress') {
         refetch();
         
+        // Update currently processing URL
+        if (message.data.currentUrl) {
+          setCurrentlyProcessing(message.data.currentUrl);
+        }
+        
+        // Track successful/failed URLs
+        if (message.data.completedUrl) {
+          setSuccessfulUrls(prev => [...prev.slice(-9), message.data.completedUrl]);
+        }
+        
         // Update source progress
         if (message.data.website) {
           setSourceProgress(prev => 
@@ -72,19 +88,45 @@ export default function CrawlingProgress({ sessionId }: CrawlingProgressProps) {
             }))
           );
         }
+        
+        // Update progress history for charts
+        if (message.data.totalComments !== undefined) {
+          const currentTime = new Date().toLocaleTimeString();
+          setProgressHistory(prev => [
+            ...prev.slice(-19), // Keep last 20 data points
+            {
+              time: currentTime,
+              comments: message.data.totalComments,
+              pages: message.data.pagesCrawled || 0
+            }
+          ]);
+          
+          // Calculate crawling rate (comments per minute)
+          if (prev.length > 0) {
+            const timeDiff = (Date.now() - startTime.getTime()) / 1000 / 60; // minutes
+            setCrawlingRate(Math.round(message.data.totalComments / Math.max(timeDiff, 1)));
+          }
+        }
       }
       
       if (message.type === 'comment') {
         refetch();
       }
       
+      if (message.type === 'error') {
+        if (message.data.url) {
+          setFailedUrls(prev => [...prev.slice(-4), message.data.url]);
+        }
+      }
+      
       if (message.type === 'complete') {
         setSourceProgress(prev => 
           prev.map(source => ({ ...source, isActive: false }))
         );
+        setCurrentlyProcessing('');
       }
     }
-  }, [lastMessage, refetch]);
+  }, [lastMessage, refetch, startTime]);
 
   const formatDuration = (seconds: number) => {
     const hours = Math.floor(seconds / 3600);
@@ -140,7 +182,8 @@ export default function CrawlingProgress({ sessionId }: CrawlingProgressProps) {
         </div>
       </CardHeader>
       <CardContent className="space-y-4">
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        {/* Real-time Metrics Grid */}
+        <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
           <div className="bg-muted rounded-lg p-4">
             <div className="flex items-center justify-between">
               <span className="text-sm text-muted-foreground">Total Comments</span>
@@ -163,7 +206,169 @@ export default function CrawlingProgress({ sessionId }: CrawlingProgressProps) {
               </span>
             </div>
           </div>
+          <div className="bg-muted rounded-lg p-4">
+            <div className="flex items-center justify-between">
+              <span className="text-sm text-muted-foreground">Rate (per min)</span>
+              <div className="flex items-center gap-x-1">
+                <TrendingUp className="w-4 h-4 text-chart-2" />
+                <span className="text-2xl font-bold text-foreground" data-testid="text-crawling-rate">
+                  {crawlingRate}
+                </span>
+              </div>
+            </div>
+          </div>
+          <div className="bg-muted rounded-lg p-4">
+            <div className="flex items-center justify-between">
+              <span className="text-sm text-muted-foreground">Success Rate</span>
+              <div className="flex items-center gap-x-1">
+                <CheckCircle className="w-4 h-4 text-chart-2" />
+                <span className="text-2xl font-bold text-foreground">
+                  {stats ? Math.round(((stats.crawlProgress.total - stats.crawlProgress.failed) / Math.max(stats.crawlProgress.total, 1)) * 100) : 0}%
+                </span>
+              </div>
+            </div>
+          </div>
         </div>
+
+        {/* Progress Charts */}
+        {progressHistory.length > 1 && (
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center gap-x-2">
+                <Activity className="w-4 h-4" />
+                Real-time Progress
+              </CardTitle>
+            </CardHeader>
+            <CardContent>
+              <ResponsiveContainer width="100%" height={200}>
+                <LineChart data={progressHistory}>
+                  <CartesianGrid strokeDasharray="3 3" className="stroke-border" />
+                  <XAxis dataKey="time" className="text-xs fill-muted-foreground" />
+                  <YAxis className="text-xs fill-muted-foreground" />
+                  <Tooltip 
+                    contentStyle={{ 
+                      backgroundColor: 'hsl(var(--card))', 
+                      border: '1px solid hsl(var(--border))',
+                      borderRadius: '6px'
+                    }}
+                  />
+                  <Line 
+                    type="monotone" 
+                    dataKey="comments" 
+                    stroke="hsl(var(--chart-1))" 
+                    strokeWidth={2}
+                    name="Comments"
+                  />
+                  <Line 
+                    type="monotone" 
+                    dataKey="pages" 
+                    stroke="hsl(var(--chart-2))" 
+                    strokeWidth={2}
+                    name="Pages"
+                  />
+                </LineChart>
+              </ResponsiveContainer>
+            </CardContent>
+          </Card>
+        )}
+
+        {/* Source Distribution */}
+        {sourceProgress.some(s => s.comments > 0) && (
+          <Card>
+            <CardHeader>
+              <CardTitle>Source Distribution</CardTitle>
+            </CardHeader>
+            <CardContent>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <ResponsiveContainer width="100%" height={200}>
+                  <PieChart>
+                    <Pie
+                      data={sourceProgress.filter(s => s.comments > 0)}
+                      dataKey="comments"
+                      nameKey="website"
+                      cx="50%"
+                      cy="50%"
+                      outerRadius={70}
+                    >
+                      {sourceProgress.map((_, index) => (
+                        <Cell key={`cell-${index}`} fill={`hsl(var(--chart-${(index % 5) + 1}))`} />
+                      ))}
+                    </Pie>
+                    <Tooltip />
+                  </PieChart>
+                </ResponsiveContainer>
+                <ResponsiveContainer width="100%" height={200}>
+                  <BarChart data={sourceProgress.filter(s => s.comments > 0)}>
+                    <CartesianGrid strokeDasharray="3 3" className="stroke-border" />
+                    <XAxis dataKey="website" className="text-xs fill-muted-foreground" />
+                    <YAxis className="text-xs fill-muted-foreground" />
+                    <Tooltip 
+                      contentStyle={{ 
+                        backgroundColor: 'hsl(var(--card))', 
+                        border: '1px solid hsl(var(--border))',
+                        borderRadius: '6px'
+                      }}
+                    />
+                    <Bar dataKey="comments" fill="hsl(var(--chart-1))" />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </CardContent>
+          </Card>
+        )}
+
+        {/* Live Activity Status */}
+        {(isActive || currentlyProcessing) && (
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center gap-x-2">
+                <Activity className="w-4 h-4 animate-pulse text-chart-2" />
+                Live Activity
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              {currentlyProcessing && (
+                <div className="flex items-center gap-x-2 p-2 bg-primary/5 rounded-md">
+                  <div className="w-2 h-2 bg-primary rounded-full animate-pulse"></div>
+                  <span className="text-sm text-muted-foreground">Currently processing:</span>
+                  <span className="text-sm font-mono text-foreground truncate">{currentlyProcessing}</span>
+                </div>
+              )}
+              
+              {successfulUrls.length > 0 && (
+                <div>
+                  <h4 className="text-sm font-medium mb-2 flex items-center gap-x-2">
+                    <CheckCircle className="w-3 h-3 text-chart-2" />
+                    Recently Completed
+                  </h4>
+                  <div className="space-y-1">
+                    {successfulUrls.slice(-3).map((url, index) => (
+                      <div key={index} className="text-xs text-muted-foreground font-mono truncate">
+                        ✓ {url}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+              
+              {failedUrls.length > 0 && (
+                <div>
+                  <h4 className="text-sm font-medium mb-2 flex items-center gap-x-2">
+                    <AlertCircle className="w-3 h-3 text-destructive" />
+                    Recent Failures
+                  </h4>
+                  <div className="space-y-1">
+                    {failedUrls.slice(-2).map((url, index) => (
+                      <div key={index} className="text-xs text-destructive font-mono truncate">
+                        ✗ {url}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        )}
 
         <div className="space-y-3">
           {sourceProgress.map((source) => (
