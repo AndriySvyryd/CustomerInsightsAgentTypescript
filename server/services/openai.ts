@@ -13,8 +13,16 @@ export class OpenAIService {
       });
 
       return response.data[0].embedding;
-    } catch (error) {
+    } catch (error: any) {
       console.error('Error creating embedding:', error);
+      
+      // Handle quota exceeded gracefully
+      if (error?.status === 429 || error?.message?.includes('quota')) {
+        console.warn('OpenAI quota exceeded for embeddings, returning null embedding');
+        // Return a zero vector as fallback (1536 dimensions for text-embedding-3-small)
+        return new Array(1536).fill(0);
+      }
+      
       throw new Error('Failed to create embedding');
     }
   }
@@ -48,9 +56,15 @@ Instructions:
       });
 
       return response.choices[0].message.content || "I couldn't generate an answer for this question.";
-    } catch (error) {
+    } catch (error: any) {
       console.error('Error generating answer:', error);
-      throw new Error('Failed to generate answer');
+      
+      // Handle quota exceeded gracefully  
+      if (error?.status === 429 || error?.message?.includes('quota')) {
+        return "I'm unable to analyze the data right now due to API limitations. The system has collected customer feedback, but I need API access to provide detailed insights. Please try again later or contact support to resolve API quota issues.";
+      }
+      
+      return "I encountered an error while analyzing the customer feedback. Please try asking your question again.";
     }
   }
 

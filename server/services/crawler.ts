@@ -4,6 +4,7 @@ import { vectorDbService } from "./vectordb";
 import { openaiService } from "./openai";
 import type { ResearchSession, InsertCrawlQueue } from "@shared/schema";
 import path from "path";
+import { fileURLToPath } from "url";
 
 interface CrawlUpdate {
   type: 'progress' | 'comment' | 'error' | 'complete';
@@ -12,8 +13,13 @@ interface CrawlUpdate {
 }
 
 export class CrawlerService {
-  private activeWorkers = new Map<string, Worker>();
+  private activeWorkers = new Map<string, Worker[]>();
   private maxWorkers = 4;
+  private sessionProgress = new Map<string, {
+    totalComments: number;
+    pagesCrawled: number;
+    lastActiveWebsite?: string;
+  }>();
 
   async startCrawling(
     sessionId: string, 
@@ -28,6 +34,12 @@ export class CrawlerService {
 
       // Generate initial crawl URLs based on websites and product
       await this.generateCrawlUrls(sessionId, session);
+
+      // Initialize progress tracking for this session
+      this.sessionProgress.set(sessionId, {
+        totalComments: 0,
+        pagesCrawled: 0
+      });
 
       // Start worker threads for parallel crawling
       await this.startWorkers(sessionId, onUpdate);
@@ -46,8 +58,16 @@ export class CrawlerService {
     const { product, websites, customWebsites = [] } = session;
     const crawlItems: InsertCrawlQueue[] = [];
 
-    // Extract keywords from product for better search
-    const keywords = await openaiService.extractKeywords(product);
+    // Extract keywords from product for better search, with fallback
+    let keywords: string[] = [];
+    try {
+      keywords = await openaiService.extractKeywords(product);
+    } catch (error) {
+      console.warn('Failed to extract keywords, using product name only:', error);
+      // Use basic keyword extraction as fallback
+      keywords = product.toLowerCase().split(/\s+/).filter(word => word.length > 2);
+    }
+    
     const searchTerms = [product, ...keywords].join(' ');
 
     for (const website of websites) {
@@ -146,6 +166,10 @@ export class CrawlerService {
     const workers: Worker[] = [];
 
     for (let i = 0; i < workerCount; i++) {
+      // Get current directory for ES modules
+      const __filename = fileURLToPath(import.meta.url);
+      const __dirname = path.dirname(__filename);
+      
       const worker = new Worker(path.join(__dirname, '../workers/crawlWorker.ts'), {
         execArgv: ['--loader', 'tsx/esm']
       });
@@ -153,7 +177,31 @@ export class CrawlerService {
       worker.postMessage({ sessionId });
 
       worker.on('message', (message) => {
-        onUpdate(message);
+        // Update session progress tracking
+        const progress = this.sessionProgress.get(sessionId);
+        if (progress) {
+          if (message.type === 'comment') {
+            progress.totalComments++;
+          }
+          if (message.type === 'progress' && message.data.completedUrl) {
+            progress.pagesCrawled++;
+          }
+          if (message.data.website) {
+            progress.lastActiveWebsite = message.data.website;
+          }
+        }
+
+        // Enhance message with aggregated progress data
+        const enhancedMessage = {
+          ...message,
+          data: {
+            ...message.data,
+            totalComments: progress?.totalComments || 0,
+            pagesCrawled: progress?.pagesCrawled || 0,
+          }
+        };
+
+        onUpdate(enhancedMessage);
 
         // If worker completed or errored, restart it if there are more items
         if (message.type === 'complete' || message.type === 'error') {
@@ -178,7 +226,8 @@ export class CrawlerService {
       workers.push(worker);
     }
 
-    this.activeWorkers.set(sessionId, workers[0]); // Track one worker per session for simplicity
+    // Track all workers for this session
+    this.activeWorkers.set(sessionId, workers);
   }
 
   private async checkAndRestartWorker(
@@ -206,11 +255,15 @@ export class CrawlerService {
   }
 
   async stopCrawling(sessionId: string): Promise<void> {
-    const worker = this.activeWorkers.get(sessionId);
-    if (worker) {
-      await worker.terminate();
+    const workers = this.activeWorkers.get(sessionId);
+    if (workers) {
+      // Terminate all workers for this session
+      await Promise.all(workers.map(worker => worker.terminate()));
       this.activeWorkers.delete(sessionId);
     }
+    
+    // Clean up progress tracking
+    this.sessionProgress.delete(sessionId);
   }
 
   async pauseCrawling(sessionId: string): Promise<void> {
