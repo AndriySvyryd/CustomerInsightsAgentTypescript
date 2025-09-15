@@ -46,7 +46,7 @@ export default function CrawlingProgress({ sessionId }: CrawlingProgressProps) {
 
   const { data: stats, refetch } = useQuery<CrawlStats>({
     queryKey: ['/api/sessions', sessionId, 'stats'],
-    refetchInterval: 5000,
+    refetchInterval: 15000, // Reduced frequency since WebSocket handles real-time updates
   });
 
   const { lastMessage } = useWebSocket(`/ws?sessionId=${sessionId}`);
@@ -64,8 +64,6 @@ export default function CrawlingProgress({ sessionId }: CrawlingProgressProps) {
       const message = JSON.parse(lastMessage.data);
       
       if (message.type === 'progress') {
-        refetch();
-        
         // Update currently processing URL
         if (message.data.currentUrl) {
           setCurrentlyProcessing(message.data.currentUrl);
@@ -76,15 +74,12 @@ export default function CrawlingProgress({ sessionId }: CrawlingProgressProps) {
           setSuccessfulUrls(prev => [...prev.slice(-9), message.data.completedUrl]);
         }
         
-        // Update source progress
+        // Update source progress (mark active source)
         if (message.data.website) {
           setSourceProgress(prev => 
             prev.map(source => ({
               ...source,
-              isActive: source.website === message.data.website,
-              comments: source.website === message.data.website 
-                ? (message.data.totalComments || source.comments)
-                : source.comments
+              isActive: source.website === message.data.website
             }))
           );
         }
@@ -92,25 +87,50 @@ export default function CrawlingProgress({ sessionId }: CrawlingProgressProps) {
         // Update progress history for charts
         if (message.data.totalComments !== undefined) {
           const currentTime = new Date().toLocaleTimeString();
-          setProgressHistory(prev => [
-            ...prev.slice(-19), // Keep last 20 data points
-            {
-              time: currentTime,
-              comments: message.data.totalComments,
-              pages: message.data.pagesCrawled || 0
+          const timestamp = Date.now();
+          setProgressHistory(prev => {
+            const newHistory = [
+              ...prev.slice(-19), // Keep last 20 data points
+              {
+                time: currentTime,
+                comments: message.data.totalComments,
+                pages: message.data.pagesCrawled || 0,
+                timestamp
+              }
+            ];
+            
+            // Calculate crawling rate (comments per minute) from history
+            if (newHistory.length >= 2) {
+              const current = newHistory[newHistory.length - 1];
+              const previous = newHistory[newHistory.length - 2];
+              const timeDiffMinutes = (current.timestamp - previous.timestamp) / 1000 / 60;
+              const commentsDiff = current.comments - previous.comments;
+              if (timeDiffMinutes > 0) {
+                setCrawlingRate(Math.round(commentsDiff / timeDiffMinutes));
+              }
+            } else {
+              // Fallback: total comments divided by elapsed time
+              const timeDiff = (timestamp - startTime.getTime()) / 1000 / 60;
+              setCrawlingRate(Math.round(message.data.totalComments / Math.max(timeDiff, 1)));
             }
-          ]);
-          
-          // Calculate crawling rate (comments per minute)
-          if (prev.length > 0) {
-            const timeDiff = (Date.now() - startTime.getTime()) / 1000 / 60; // minutes
-            setCrawlingRate(Math.round(message.data.totalComments / Math.max(timeDiff, 1)));
-          }
+            
+            return newHistory;
+          });
         }
       }
       
       if (message.type === 'comment') {
-        refetch();
+        // Update per-source comment count
+        if (message.data.website) {
+          setSourceProgress(prev => 
+            prev.map(source => ({
+              ...source,
+              comments: source.website === message.data.website 
+                ? source.comments + 1
+                : source.comments
+            }))
+          );
+        }
       }
       
       if (message.type === 'error') {
@@ -159,7 +179,7 @@ export default function CrawlingProgress({ sessionId }: CrawlingProgressProps) {
     }
   };
 
-  const isActive = stats && stats.crawlProgress.percentage < 100;
+  const isActive = stats ? stats.crawlProgress.percentage < 100 : (lastMessage !== null);
 
   return (
     <Card data-testid="card-crawling-progress">
