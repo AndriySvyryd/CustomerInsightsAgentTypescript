@@ -58,14 +58,16 @@ export class CrawlerService {
     const { product, websites, customWebsites = [] } = session;
     const crawlItems: InsertCrawlQueue[] = [];
 
-    // Extract keywords from product for better search, with fallback
+    // Extract keywords from product for better search, with robust fallback
     let keywords: string[] = [];
     try {
       keywords = await openaiService.extractKeywords(product);
     } catch (error) {
-      console.warn('Failed to extract keywords, using product name only:', error);
-      // Use basic keyword extraction as fallback
-      keywords = product.toLowerCase().split(/\s+/).filter((word: string) => word.length > 2);
+      console.warn('OpenAI keyword extraction failed, using enhanced fallback:', error instanceof Error ? error.message : String(error));
+      // Enhanced keyword extraction fallback
+      const productWords = product.toLowerCase().split(/\s+/).filter((word: string) => word.length > 2);
+      const commonTechTerms = ['app', 'api', 'framework', 'library', 'tool', 'platform', 'software', 'service', 'system'];
+      keywords = [...productWords, ...commonTechTerms.filter(term => product.toLowerCase().includes(term))];
     }
     
     const searchTerms = [product, ...keywords].join(' ');
@@ -114,15 +116,16 @@ export class CrawlerService {
 
   private generateRedditUrls(searchTerms: string, sessionId: string): InsertCrawlQueue[] {
     const encodedSearch = encodeURIComponent(searchTerms);
+    // Use old Reddit interface which is more scraper-friendly
     return [
       {
         sessionId,
-        url: `https://www.reddit.com/search/?q=${encodedSearch}&sort=hot&t=month`,
+        url: `https://old.reddit.com/search?q=${encodedSearch}&sort=hot&t=month`,
         website: 'reddit'
       },
       {
         sessionId,
-        url: `https://www.reddit.com/search/?q=${encodedSearch}&sort=top&t=month`,
+        url: `https://old.reddit.com/search?q=${encodedSearch}&sort=top&t=month`,
         website: 'reddit'
       }
     ];
@@ -210,12 +213,32 @@ export class CrawlerService {
           data: { currentUrl: crawlItem.url, website: crawlItem.website }
         });
 
-        // Simple crawling simulation (disabled for demo)
-        // In production, this would call actual crawling logic
-        console.log(`Processing: ${crawlItem.url}`);
+        // Perform actual web crawling
+        console.log(`Crawling: ${crawlItem.url}`);
+        const extractedComments = await this.crawlUrl(crawlItem.url, crawlItem.website, sessionId);
         
+        // Save comments to database
+        let savedComments = 0;
+        for (const comment of extractedComments) {
+          try {
+            const savedComment = await storage.createComment(comment);
+            savedComments++;
+            
+            // Notify about new comment
+            onUpdate({
+              type: 'comment',
+              sessionId,
+              data: savedComment
+            });
+          } catch (error) {
+            console.error('Error saving comment:', error);
+          }
+        }
+
         // Mark as processed
         await storage.markCrawlItemProcessed(crawlItem.id);
+        
+        console.log(`Extracted ${extractedComments.length} comments from ${crawlItem.url}, saved ${savedComments}`);
         
         // Update progress
         const progress = this.sessionProgress.get(sessionId) || { totalComments: 0, pagesCrawled: 0 };
@@ -271,6 +294,272 @@ export class CrawlerService {
       await storage.updateResearchSession(sessionId, { status: 'active' });
       await this.startWorkers(sessionId, onUpdate);
     }
+  }
+
+  // Web crawling methods
+  private async crawlUrl(url: string, website: string, sessionId: string): Promise<any[]> {
+    try {
+      const response = await fetch(url, {
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36',
+          'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
+          'Accept-Language': 'en-US,en;q=0.5',
+          'Accept-Encoding': 'gzip, deflate',
+          'Connection': 'keep-alive',
+          'Upgrade-Insecure-Requests': '1',
+        },
+      });
+
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+
+      const html = await response.text();
+      const comments: any[] = [];
+
+      // Basic comment extraction based on website
+      switch (website) {
+        case 'reddit':
+          comments.push(...await this.extractRedditComments(html, url, sessionId));
+          break;
+        case 'twitter':
+          comments.push(...await this.extractTwitterComments(html, url, sessionId));
+          break;
+        case 'youtube':
+          comments.push(...await this.extractYouTubeComments(html, url, sessionId));
+          break;
+        case 'stackoverflow':
+          comments.push(...await this.extractStackOverflowComments(html, url, sessionId));
+          break;
+        default:
+          comments.push(...await this.extractGenericComments(html, url, website, sessionId));
+          break;
+      }
+
+      return comments;
+    } catch (error) {
+      console.error(`Error crawling ${url}:`, error);
+      return [];
+    }
+  }
+
+  private async extractRedditComments(html: string, url: string, sessionId: string): Promise<any[]> {
+    const comments: any[] = [];
+    
+    // Basic regex patterns for Reddit content extraction
+    const commentPattern = /<div[^>]*data-testid="comment"[^>]*>[\s\S]*?<\/div>/g;
+    const userPattern = /data-testid="comment_author_link"[^>]*>([^<]+)</;
+    const contentPattern = /<div[^>]*data-testid="comment"[^>]*>[\s\S]*?<p[^>]*>(.*?)<\/p>/;
+    const timestampPattern = /<time[^>]*datetime="([^"]+)"/;
+
+    const matches = html.match(commentPattern) || [];
+    
+    for (const match of matches.slice(0, 50)) { // Limit to 50 comments per page
+      const userMatch = match.match(userPattern);
+      const contentMatch = match.match(contentPattern);
+      const timestampMatch = match.match(timestampPattern);
+
+      if (contentMatch) {
+        const content = contentMatch[1].replace(/<[^>]*>/g, '').trim();
+        if (content.length > 10) { // Only meaningful comments
+          let languageCode = 'en'; // Default fallback
+          try {
+            languageCode = await openaiService.detectLanguage(content);
+          } catch (error) {
+            // Fall back to 'en' if OpenAI fails
+            console.warn('Language detection failed, using default:', error instanceof Error ? error.message : String(error));
+          }
+          
+          comments.push({
+            sessionId,
+            sourceUrl: url,
+            username: userMatch?.[1] || 'anonymous',
+            content,
+            datePosted: timestampMatch ? new Date(timestampMatch[1]) : undefined,
+            languageCode,
+            website: 'reddit',
+            metadata: { extractedAt: new Date().toISOString() }
+          });
+        }
+      }
+    }
+
+    return comments;
+  }
+
+  private async extractTwitterComments(html: string, url: string, sessionId: string): Promise<any[]> {
+    const comments: any[] = [];
+    
+    // Basic Twitter/X extraction patterns
+    const tweetPattern = /<article[^>]*data-testid="tweet"[^>]*>[\s\S]*?<\/article>/g;
+    const userPattern = /data-testid="User-Name"[^>]*>[\s\S]*?<span[^>]*>([^<]+)<\/span>/;
+    const contentPattern = /data-testid="tweetText"[^>]*>[\s\S]*?<span[^>]*>(.*?)<\/span>/;
+    const timestampPattern = /<time[^>]*datetime="([^"]+)"/;
+
+    const matches = html.match(tweetPattern) || [];
+    
+    for (const match of matches.slice(0, 30)) {
+      const userMatch = match.match(userPattern);
+      const contentMatch = match.match(contentPattern);
+      const timestampMatch = match.match(timestampPattern);
+
+      if (contentMatch) {
+        const content = contentMatch[1].replace(/<[^>]*>/g, '').trim();
+        if (content.length > 10) {
+          let languageCode = 'en';
+          try {
+            languageCode = await openaiService.detectLanguage(content);
+          } catch (error) {
+            console.warn('Language detection failed, using default:', error instanceof Error ? error.message : String(error));
+          }
+          
+          comments.push({
+            sessionId,
+            sourceUrl: url,
+            username: userMatch?.[1] || 'anonymous',
+            content,
+            datePosted: timestampMatch ? new Date(timestampMatch[1]) : undefined,
+            languageCode,
+            website: 'twitter',
+            metadata: { extractedAt: new Date().toISOString() }
+          });
+        }
+      }
+    }
+
+    return comments;
+  }
+
+  private async extractYouTubeComments(html: string, url: string, sessionId: string): Promise<any[]> {
+    const comments: any[] = [];
+    
+    // YouTube comments are typically loaded via JavaScript/API
+    const commentPattern = /"contentText":\{"simpleText":"([^"]+)"/g;
+    const userPattern = /"authorText":\{"simpleText":"([^"]+)"/g;
+
+    let match;
+    const contents = [];
+    const users = [];
+
+    while ((match = commentPattern.exec(html)) !== null) {
+      contents.push(match[1]);
+    }
+
+    commentPattern.lastIndex = 0;
+    while ((match = userPattern.exec(html)) !== null) {
+      users.push(match[1]);
+    }
+
+    const minLength = Math.min(contents.length, users.length, 20);
+    
+    for (let i = 0; i < minLength; i++) {
+      const content = contents[i]?.replace(/\\n/g, ' ').replace(/\\"/g, '"').trim();
+      if (content && content.length > 10) {
+        let languageCode = 'en';
+        try {
+          languageCode = await openaiService.detectLanguage(content);
+        } catch (error) {
+          console.warn('Language detection failed, using default:', error.message);
+        }
+        
+        comments.push({
+          sessionId,
+          sourceUrl: url,
+          username: users[i] || 'anonymous',
+          content,
+          languageCode,
+          website: 'youtube',
+          metadata: { extractedAt: new Date().toISOString() }
+        });
+      }
+    }
+
+    return comments;
+  }
+
+  private async extractStackOverflowComments(html: string, url: string, sessionId: string): Promise<any[]> {
+    const comments: any[] = [];
+    
+    // Stack Overflow comment extraction
+    const commentPattern = /<div[^>]*class="[^"]*comment[^"]*"[^>]*>[\s\S]*?<\/div>/g;
+    const userPattern = /<a[^>]*href="\/users\/[^"]*"[^>]*>([^<]+)<\/a>/;
+    const contentPattern = /<span[^>]*class="[^"]*comment-copy[^"]*"[^>]*>([\s\S]*?)<\/span>/;
+    const scorePattern = /<span[^>]*class="[^"]*comment-score[^"]*"[^>]*>(\d+)<\/span>/;
+
+    const matches = html.match(commentPattern) || [];
+    
+    for (const match of matches.slice(0, 40)) {
+      const userMatch = match.match(userPattern);
+      const contentMatch = match.match(contentPattern);
+      const scoreMatch = match.match(scorePattern);
+
+      if (contentMatch) {
+        const content = contentMatch[1].replace(/<[^>]*>/g, '').trim();
+        if (content.length > 10) {
+          let languageCode = 'en';
+          try {
+            languageCode = await openaiService.detectLanguage(content);
+          } catch (error) {
+            console.warn('Language detection failed, using default:', error instanceof Error ? error.message : String(error));
+          }
+          
+          comments.push({
+            sessionId,
+            sourceUrl: url,
+            username: userMatch?.[1] || 'anonymous',
+            content,
+            languageCode,
+            website: 'stackoverflow',
+            metadata: { 
+              extractedAt: new Date().toISOString(),
+              score: scoreMatch ? parseInt(scoreMatch[1]) : 0
+            }
+          });
+        }
+      }
+    }
+
+    return comments;
+  }
+
+  private async extractGenericComments(html: string, url: string, website: string, sessionId: string): Promise<any[]> {
+    const comments: any[] = [];
+    
+    // Generic comment extraction for custom websites
+    const patterns = [
+      /<div[^>]*class="[^"]*comment[^"]*"[^>]*>([\s\S]*?)<\/div>/g,
+      /<p[^>]*class="[^"]*comment[^"]*"[^>]*>([\s\S]*?)<\/p>/g,
+      /<article[^>]*>([\s\S]*?)<\/article>/g,
+    ];
+
+    for (const pattern of patterns) {
+      const matches = html.match(pattern) || [];
+      
+      for (const match of matches.slice(0, 20)) {
+        const content = match.replace(/<[^>]*>/g, '').trim();
+        if (content.length > 20) {
+          let languageCode = 'en';
+          try {
+            languageCode = await openaiService.detectLanguage(content);
+          } catch (error) {
+            console.warn('Language detection failed, using default:', error instanceof Error ? error.message : String(error));
+          }
+          
+          comments.push({
+            sessionId,
+            sourceUrl: url,
+            content,
+            languageCode,
+            website: 'custom',
+            metadata: { extractedAt: new Date().toISOString() }
+          });
+        }
+      }
+
+      if (comments.length > 0) break; // Found some comments, stop trying other patterns
+    }
+
+    return comments;
   }
 }
 
