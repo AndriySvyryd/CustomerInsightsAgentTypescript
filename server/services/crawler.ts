@@ -266,11 +266,13 @@ export class CrawlerService {
         // Update progress
         const progress = this.sessionProgress.get(sessionId) || { totalComments: 0, pagesCrawled: 0 };
         progress.pagesCrawled++;
+        progress.totalComments += savedComments;
         this.sessionProgress.set(sessionId, progress);
 
         // Update session stats
         await storage.updateResearchSession(sessionId, {
-          pagesCrawled: progress.pagesCrawled
+          pagesCrawled: progress.pagesCrawled,
+          totalComments: progress.totalComments
         });
 
         onUpdate({
@@ -503,15 +505,81 @@ export class CrawlerService {
   private async extractStackOverflowComments(html: string, url: string, sessionId: string): Promise<any[]> {
     const comments: any[] = [];
     
-    // Stack Overflow comment extraction
+    // Check if this is a tag listing page or individual question page
+    const isTagListingPage = url.includes('/questions/tagged/') || html.includes('questions-summary');
+    
+    if (isTagListingPage) {
+      // Extract question URLs from tag listing page and add them to crawl queue
+      const questionPattern = /<a[^>]*href="(\/questions\/\d+\/[^"]*)"[^>]*>/g;
+      const questionUrls = new Set<string>();
+      let match;
+      
+      while ((match = questionPattern.exec(html)) !== null && questionUrls.size < 10) {
+        const questionPath = match[1];
+        const fullUrl = `https://stackoverflow.com${questionPath}`;
+        questionUrls.add(fullUrl);
+      }
+      
+      // Add question URLs to crawl queue for this session
+      for (const questionUrl of questionUrls) {
+        await storage.addToCrawlQueue({
+          sessionId,
+          url: questionUrl,
+          website: 'stackoverflow'
+        });
+      }
+      
+      console.log(`Added ${questionUrls.size} Stack Overflow question URLs to crawl queue from ${url}`);
+      return []; // Return empty array as we're adding URLs to queue, not extracting comments yet
+    }
+    
+    // Extract comments from individual question page
     const commentPattern = /<div[^>]*class="[^"]*comment[^"]*"[^>]*>[\s\S]*?<\/div>/g;
     const userPattern = /<a[^>]*href="\/users\/[^"]*"[^>]*>([^<]+)<\/a>/;
     const contentPattern = /<span[^>]*class="[^"]*comment-copy[^"]*"[^>]*>([\s\S]*?)<\/span>/;
     const scorePattern = /<span[^>]*class="[^"]*comment-score[^"]*"[^>]*>(\d+)<\/span>/;
 
-    const matches = html.match(commentPattern) || [];
+    // Also extract question and answer content as comments
+    const questionTitlePattern = /<h1[^>]*class="[^"]*fs-headline1[^"]*"[^>]*>([\s\S]*?)<\/h1>/;
+    const questionBodyPattern = /<div[^>]*class="[^"]*s-prose[^"]*"[^>]*>([\s\S]*?)<\/div>/;
+    const answerPattern = /<div[^>]*class="[^"]*answercell[^"]*"[^>]*>[\s\S]*?<\/div>/g;
+
+    // Extract question title and body
+    const titleMatch = html.match(questionTitlePattern);
+    const bodyMatch = html.match(questionBodyPattern);
     
-    for (const match of matches.slice(0, 40)) {
+    if (titleMatch && bodyMatch) {
+      const title = titleMatch[1].replace(/<[^>]*>/g, '').trim();
+      const body = bodyMatch[1].replace(/<[^>]*>/g, '').trim();
+      const content = `${title} ${body}`.slice(0, 500);
+      
+      if (content.length > 20) {
+        let languageCode = 'en';
+        try {
+          languageCode = await openaiService.detectLanguage(content);
+        } catch (error) {
+          console.warn('Language detection failed, using default:', error instanceof Error ? error.message : String(error));
+        }
+        
+        comments.push({
+          sessionId,
+          sourceUrl: url,
+          username: 'question-author',
+          content,
+          languageCode,
+          website: 'stackoverflow',
+          metadata: { 
+            extractedAt: new Date().toISOString(),
+            type: 'question'
+          }
+        });
+      }
+    }
+
+    // Extract actual comments
+    const commentMatches = html.match(commentPattern) || [];
+    
+    for (const match of commentMatches.slice(0, 20)) {
       const userMatch = match.match(userPattern);
       const contentMatch = match.match(contentPattern);
       const scoreMatch = match.match(scorePattern);
@@ -535,7 +603,8 @@ export class CrawlerService {
             website: 'stackoverflow',
             metadata: { 
               extractedAt: new Date().toISOString(),
-              score: scoreMatch ? parseInt(scoreMatch[1]) : 0
+              score: scoreMatch ? parseInt(scoreMatch[1]) : 0,
+              type: 'comment'
             }
           });
         }
