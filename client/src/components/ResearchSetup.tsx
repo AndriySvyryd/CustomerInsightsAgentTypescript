@@ -3,7 +3,7 @@ import { useMutation } from "@tanstack/react-query";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
-import { Settings, Play, X } from "lucide-react";
+import { Settings, Play, X, ArrowLeft, ArrowRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -14,6 +14,7 @@ import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest } from "@/lib/queryClient";
 import { insertResearchSessionSchema } from "@shared/schema";
+import SubredditSelector from "./SubredditSelector";
 
 const formSchema = insertResearchSessionSchema.extend({
   customWebsiteInput: z.string().optional(),
@@ -44,6 +45,9 @@ const TIMEFRAME_OPTIONS = [
 export default function ResearchSetup({ onSessionCreated, onCancel }: ResearchSetupProps) {
   const [selectedWebsites, setSelectedWebsites] = useState<string[]>(['reddit', 'twitter']);
   const [customWebsites, setCustomWebsites] = useState<string[]>([]);
+  const [currentStep, setCurrentStep] = useState<'setup' | 'subreddits' | 'starting'>('setup');
+  const [tempSessionId, setTempSessionId] = useState<string>('');
+  const [subredditSelectionCount, setSubredditSelectionCount] = useState(0);
   const { toast } = useToast();
 
   const form = useForm<FormData>({
@@ -66,16 +70,49 @@ export default function ResearchSetup({ onSessionCreated, onCancel }: ResearchSe
       return response.json();
     },
     onSuccess: (session) => {
-      toast({
-        title: "Research session created",
-        description: "Crawling will begin automatically.",
-      });
-      onSessionCreated(session.id);
+      setTempSessionId(session.id);
+      
+      // If Reddit is selected, go to subreddit selection step
+      if (selectedWebsites.includes('reddit')) {
+        setCurrentStep('subreddits');
+        toast({
+          title: "Research session created",
+          description: "Please select relevant subreddits to crawl.",
+        });
+      } else {
+        // Otherwise, proceed directly to start crawling
+        toast({
+          title: "Research session created", 
+          description: "Crawling will begin automatically.",
+        });
+        onSessionCreated(session.id);
+      }
     },
     onError: () => {
       toast({
         title: "Error",
         description: "Failed to create research session",
+        variant: "destructive",
+      });
+    },
+  });
+
+  const startCrawlingMutation = useMutation({
+    mutationFn: async () => {
+      // The session is already created, just notify the parent to start showing it
+      return { id: tempSessionId };
+    },
+    onSuccess: (session) => {
+      toast({
+        title: "Starting research",
+        description: "Crawling will begin automatically with selected subreddits.",
+      });
+      onSessionCreated(session.id);
+    },
+    onError: () => {
+      toast({
+        title: "Error", 
+        description: "Failed to start research",
         variant: "destructive",
       });
     },
@@ -111,6 +148,94 @@ export default function ResearchSetup({ onSessionCreated, onCancel }: ResearchSe
 
     createSessionMutation.mutate(data);
   };
+
+  const handleBackToSetup = () => {
+    setCurrentStep('setup');
+    setTempSessionId('');
+    setSubredditSelectionCount(0);
+  };
+
+  const handleSubredditSelectionComplete = (count: number) => {
+    setSubredditSelectionCount(count);
+  };
+
+  const handleStartCrawling = () => {
+    if (subredditSelectionCount === 0) {
+      toast({
+        title: "No subreddits selected",
+        description: "Please select at least one subreddit to proceed.",
+        variant: "destructive",
+      });
+      return;
+    }
+    
+    startCrawlingMutation.mutate();
+  };
+
+  // Render subreddit selection step
+  if (currentStep === 'subreddits') {
+    return (
+      <div className="space-y-4">
+        <Card data-testid="card-research-setup-subreddits">
+          <CardHeader>
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-x-2">
+                <Settings className="text-muted-foreground w-4 h-4" />
+                <CardTitle>Select Subreddits</CardTitle>
+              </div>
+              <Button 
+                variant="ghost" 
+                size="sm" 
+                onClick={handleBackToSetup}
+                data-testid="button-back-to-setup"
+              >
+                <ArrowLeft className="w-4 h-4" />
+              </Button>
+            </div>
+          </CardHeader>
+          <CardContent>
+            <div className="text-sm text-muted-foreground mb-4">
+              Choose which Reddit communities to crawl for relevant discussions about your product.
+            </div>
+          </CardContent>
+        </Card>
+        
+        <SubredditSelector 
+          sessionId={tempSessionId}
+          onSelectionComplete={handleSubredditSelectionComplete}
+        />
+        
+        <Card>
+          <CardContent className="pt-6">
+            <div className="flex items-center justify-between">
+              <Button
+                variant="outline"
+                onClick={handleBackToSetup}
+                data-testid="button-back"
+              >
+                <ArrowLeft className="w-4 h-4 mr-2" />
+                Back to Setup
+              </Button>
+              <Button
+                onClick={handleStartCrawling}
+                disabled={startCrawlingMutation.isPending || subredditSelectionCount === 0}
+                data-testid="button-start-research-with-subreddits"
+              >
+                {startCrawlingMutation.isPending ? (
+                  "Starting Research..."
+                ) : (
+                  <>
+                    <Play className="w-4 h-4 mr-2" />
+                    Start Research ({subredditSelectionCount} subreddits)
+                  </>
+                )}
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
 
   return (
     <Card data-testid="card-research-setup">

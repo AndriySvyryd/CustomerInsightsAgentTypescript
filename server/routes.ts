@@ -6,6 +6,7 @@ import { insertResearchSessionSchema, insertQuestionSchema } from "@shared/schem
 import { crawlerService } from "./services/crawler";
 import { openaiService } from "./services/openai";
 import { vectorDbService } from "./services/vectordb";
+import { subredditDiscoveryService } from "./services/subreddit-discovery";
 
 export async function registerRoutes(app: Express): Promise<Server> {
   const httpServer = createServer(app);
@@ -62,10 +63,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const sessionData = insertResearchSessionSchema.parse(req.body);
       const session = await storage.createResearchSession(sessionData);
       
-      // Start crawling process
-      crawlerService.startCrawling(session.id, sessionData, (update) => {
-        broadcastUpdate(session.id, update);
-      });
+      // Only start crawling immediately if Reddit is NOT selected
+      // If Reddit is selected, wait for subreddit selection first
+      const hasReddit = sessionData.websites && sessionData.websites.includes('reddit');
+      
+      if (!hasReddit) {
+        // Start crawling process for non-Reddit sources
+        crawlerService.startCrawling(session.id, sessionData, (update) => {
+          broadcastUpdate(session.id, update);
+        });
+      }
       
       res.json(session);
     } catch (error) {
@@ -164,6 +171,104 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.json(websiteStats);
     } catch (error) {
       res.status(500).json({ error: 'Failed to fetch website statistics' });
+    }
+  });
+
+  // Subreddit Discovery and Selection
+  app.get('/api/sessions/:id/discover-subreddits', async (req, res) => {
+    try {
+      const session = await storage.getResearchSession(req.params.id);
+      if (!session) {
+        return res.status(404).json({ error: 'Session not found' });
+      }
+
+      // Clear existing discovered subreddits for this session
+      await storage.clearDiscoveredSubreddits(req.params.id);
+
+      // Discover new subreddits
+      const discoveredSubreddits = await subredditDiscoveryService.discoverSubreddits(session.product, req.params.id);
+      
+      // Save discovered subreddits to database
+      const insertData = discoveredSubreddits.map(sr => ({
+        sessionId: req.params.id,
+        name: sr.name,
+        displayName: sr.displayName,
+        title: sr.title,
+        description: sr.description,
+        subscribers: sr.subscribers,
+        relevanceScore: sr.relevanceScore
+      }));
+
+      await storage.bulkInsertDiscoveredSubreddits(insertData);
+
+      // Return the discovered subreddits
+      const saved = await storage.getDiscoveredSubreddits(req.params.id);
+      res.json(saved);
+    } catch (error) {
+      console.error('Error discovering subreddits:', error);
+      res.status(500).json({ error: 'Failed to discover subreddits' });
+    }
+  });
+
+  app.post('/api/sessions/:id/select-subreddits', async (req, res) => {
+    try {
+      const { subredditNames } = req.body;
+      
+      if (!Array.isArray(subredditNames)) {
+        return res.status(400).json({ error: 'subredditNames must be an array' });
+      }
+
+      // Clear existing selections
+      await storage.clearSelectedSubreddits(req.params.id);
+
+      // Save new selections
+      for (const subredditName of subredditNames) {
+        await storage.createSelectedSubreddit({
+          sessionId: req.params.id,
+          subredditName: subredditName
+        });
+      }
+
+      const selections = await storage.getSelectedSubreddits(req.params.id);
+      res.json(selections);
+    } catch (error) {
+      res.status(500).json({ error: 'Failed to save subreddit selections' });
+    }
+  });
+
+  app.get('/api/sessions/:id/selected-subreddits', async (req, res) => {
+    try {
+      const selections = await storage.getSelectedSubreddits(req.params.id);
+      res.json(selections);
+    } catch (error) {
+      res.status(500).json({ error: 'Failed to fetch selected subreddits' });
+    }
+  });
+
+  app.get('/api/sessions/:id/discovered-subreddits', async (req, res) => {
+    try {
+      const discovered = await storage.getDiscoveredSubreddits(req.params.id);
+      res.json(discovered);
+    } catch (error) {
+      res.status(500).json({ error: 'Failed to fetch discovered subreddits' });
+    }
+  });
+
+  app.post('/api/sessions/:id/start-crawling', async (req, res) => {
+    try {
+      const session = await storage.getResearchSession(req.params.id);
+      if (!session) {
+        return res.status(404).json({ error: 'Session not found' });
+      }
+
+      // Start crawling process with selected subreddits
+      crawlerService.startCrawling(session.id, session, (update) => {
+        broadcastUpdate(session.id, update);
+      });
+
+      res.json({ message: 'Crawling started successfully' });
+    } catch (error) {
+      res.status(500).json({ error: 'Failed to start crawling' });
     }
   });
 

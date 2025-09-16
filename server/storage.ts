@@ -3,14 +3,20 @@ import {
   comments, 
   questions, 
   crawlQueue,
+  discoveredSubreddits,
+  selectedSubreddits,
   type ResearchSession, 
   type Comment, 
   type Question,
   type CrawlQueue,
+  type DiscoveredSubreddit,
+  type SelectedSubreddit,
   type InsertResearchSession, 
   type InsertComment, 
   type InsertQuestion,
-  type InsertCrawlQueue
+  type InsertCrawlQueue,
+  type InsertDiscoveredSubreddit,
+  type InsertSelectedSubreddit
 } from "@shared/schema";
 import { db } from "./db";
 import { eq, desc, and, sql } from "drizzle-orm";
@@ -55,6 +61,15 @@ export interface IStorage {
     website: string;
     count: number;
   }>>;
+
+  // Subreddit Discovery and Selection
+  createDiscoveredSubreddit(subreddit: InsertDiscoveredSubreddit): Promise<DiscoveredSubreddit>;
+  getDiscoveredSubreddits(sessionId: string): Promise<DiscoveredSubreddit[]>;
+  clearDiscoveredSubreddits(sessionId: string): Promise<void>;
+  createSelectedSubreddit(subreddit: InsertSelectedSubreddit): Promise<SelectedSubreddit>;
+  getSelectedSubreddits(sessionId: string): Promise<SelectedSubreddit[]>;
+  clearSelectedSubreddits(sessionId: string): Promise<void>;
+  bulkInsertDiscoveredSubreddits(subreddits: InsertDiscoveredSubreddit[]): Promise<void>;
 }
 
 export class DatabaseStorage implements IStorage {
@@ -237,6 +252,47 @@ export class DatabaseStorage implements IStorage {
       .groupBy(comments.website);
     
     return stats;
+  }
+
+  // Subreddit Discovery and Selection
+  async createDiscoveredSubreddit(subreddit: InsertDiscoveredSubreddit): Promise<DiscoveredSubreddit> {
+    const [created] = await db.insert(discoveredSubreddits).values(subreddit).returning();
+    return created;
+  }
+
+  async getDiscoveredSubreddits(sessionId: string): Promise<DiscoveredSubreddit[]> {
+    return await db
+      .select()
+      .from(discoveredSubreddits)
+      .where(eq(discoveredSubreddits.sessionId, sessionId))
+      .orderBy(desc(discoveredSubreddits.relevanceScore));
+  }
+
+  async clearDiscoveredSubreddits(sessionId: string): Promise<void> {
+    await db.delete(discoveredSubreddits).where(eq(discoveredSubreddits.sessionId, sessionId));
+  }
+
+  async createSelectedSubreddit(subreddit: InsertSelectedSubreddit): Promise<SelectedSubreddit> {
+    const [created] = await db.insert(selectedSubreddits).values(subreddit).returning();
+    return created;
+  }
+
+  async getSelectedSubreddits(sessionId: string): Promise<SelectedSubreddit[]> {
+    return await db
+      .select()
+      .from(selectedSubreddits)
+      .where(eq(selectedSubreddits.sessionId, sessionId))
+      .orderBy(desc(selectedSubreddits.createdAt));
+  }
+
+  async clearSelectedSubreddits(sessionId: string): Promise<void> {
+    await db.delete(selectedSubreddits).where(eq(selectedSubreddits.sessionId, sessionId));
+  }
+
+  async bulkInsertDiscoveredSubreddits(subreddits: InsertDiscoveredSubreddit[]): Promise<void> {
+    if (subreddits.length > 0) {
+      await db.insert(discoveredSubreddits).values(subreddits);
+    }
   }
 }
 

@@ -76,7 +76,7 @@ export class CrawlerService {
       switch (website) {
         case 'reddit':
           crawlItems.push(
-            ...this.generateRedditUrls(searchTerms, sessionId),
+            ...await this.generateRedditUrls(searchTerms, sessionId),
           );
           break;
         case 'twitter':
@@ -114,21 +114,89 @@ export class CrawlerService {
     console.log(`Added ${crawlItems.length} URLs to crawl queue for session ${sessionId}`);
   }
 
-  private generateRedditUrls(searchTerms: string, sessionId: string): InsertCrawlQueue[] {
-    const encodedSearch = encodeURIComponent(searchTerms);
-    // Use old Reddit interface which is more scraper-friendly
-    return [
-      {
-        sessionId,
-        url: `https://old.reddit.com/search?q=${encodedSearch}&sort=hot&t=month`,
-        website: 'reddit'
-      },
-      {
-        sessionId,
-        url: `https://old.reddit.com/search?q=${encodedSearch}&sort=top&t=month`,
-        website: 'reddit'
+  private async generateRedditUrls(searchTerms: string, sessionId: string): Promise<InsertCrawlQueue[]> {
+    try {
+      // Get selected subreddits from database
+      const selectedSubreddits = await storage.getSelectedSubreddits(sessionId);
+      
+      const urls: InsertCrawlQueue[] = [];
+      
+      if (selectedSubreddits.length > 0) {
+        // Use selected subreddits to generate URLs
+        for (const subreddit of selectedSubreddits) {
+          const subredditName = subreddit.subredditName;
+          
+          // Generate multiple URLs per subreddit for better coverage
+          urls.push(
+            {
+              sessionId,
+              url: `https://old.reddit.com/r/${subredditName}/hot/.json?limit=50`,
+              website: 'reddit'
+            },
+            {
+              sessionId,
+              url: `https://old.reddit.com/r/${subredditName}/top/.json?t=month&limit=50`,
+              website: 'reddit'
+            },
+            {
+              sessionId,
+              url: `https://old.reddit.com/r/${subredditName}/new/.json?limit=30`,
+              website: 'reddit'
+            }
+          );
+        }
+      } else {
+        // Fallback to popular tech-related subreddits if no selections
+        const fallbackSubreddits = this.getFallbackRedditSubreddits(searchTerms);
+        
+        for (const subredditName of fallbackSubreddits) {
+          urls.push(
+            {
+              sessionId,
+              url: `https://old.reddit.com/r/${subredditName}/hot/.json?limit=50`,
+              website: 'reddit'
+            },
+            {
+              sessionId,
+              url: `https://old.reddit.com/r/${subredditName}/top/.json?t=month&limit=50`,
+              website: 'reddit'
+            }
+          );
+        }
       }
-    ];
+      
+      return urls;
+    } catch (error) {
+      console.error('Error generating Reddit URLs:', error);
+      // Return fallback URLs if database lookup fails
+      const fallbackSubreddits = this.getFallbackRedditSubreddits(searchTerms);
+      return fallbackSubreddits.map(subredditName => ({
+        sessionId,
+        url: `https://old.reddit.com/r/${subredditName}/hot/.json?limit=50`,
+        website: 'reddit'
+      }));
+    }
+  }
+
+  private getFallbackRedditSubreddits(searchTerms: string): string[] {
+    const terms = searchTerms.toLowerCase();
+    const fallbacks: string[] = [];
+    
+    // Tech-related fallbacks
+    if (terms.includes('iphone') || terms.includes('ios')) {
+      fallbacks.push('iphone', 'ios', 'apple');
+    } else if (terms.includes('android')) {
+      fallbacks.push('android', 'androidapps');
+    } else if (terms.includes('app') || terms.includes('software')) {
+      fallbacks.push('apps', 'software', 'technology');
+    } else if (terms.includes('game') || terms.includes('gaming')) {
+      fallbacks.push('gaming', 'games');
+    } else {
+      // General tech fallbacks
+      fallbacks.push('technology', 'software', 'apps');
+    }
+    
+    return fallbacks.slice(0, 3); // Limit to avoid too many requests
   }
 
   private generateTwitterUrls(searchTerms: string, sessionId: string): InsertCrawlQueue[] {
@@ -339,25 +407,33 @@ export class CrawlerService {
         throw new Error(`HTTP ${response.status}`);
       }
 
-      const html = await response.text();
+      const contentType = response.headers.get('content-type') || '';
+      let content: string | any;
+      
+      if (contentType.includes('application/json')) {
+        content = await response.json();
+      } else {
+        content = await response.text();
+      }
+      
       const comments: any[] = [];
 
       // Basic comment extraction based on website
       switch (website) {
         case 'reddit':
-          comments.push(...await this.extractRedditComments(html, url, sessionId));
+          comments.push(...await this.extractRedditComments(content, url, sessionId));
           break;
         case 'twitter':
-          comments.push(...await this.extractTwitterComments(html, url, sessionId));
+          comments.push(...await this.extractTwitterComments(content as string, url, sessionId));
           break;
         case 'youtube':
-          comments.push(...await this.extractYouTubeComments(html, url, sessionId));
+          comments.push(...await this.extractYouTubeComments(content as string, url, sessionId));
           break;
         case 'stackoverflow':
-          comments.push(...await this.extractStackOverflowComments(html, url, sessionId));
+          comments.push(...await this.extractStackOverflowComments(content as string, url, sessionId));
           break;
         default:
-          comments.push(...await this.extractGenericComments(html, url, website, sessionId));
+          comments.push(...await this.extractGenericComments(content as string, url, website, sessionId));
           break;
       }
 
@@ -368,45 +444,118 @@ export class CrawlerService {
     }
   }
 
-  private async extractRedditComments(html: string, url: string, sessionId: string): Promise<any[]> {
+  private async extractRedditComments(content: string | any, url: string, sessionId: string): Promise<any[]> {
     const comments: any[] = [];
     
-    // Basic regex patterns for Reddit content extraction
-    const commentPattern = /<div[^>]*data-testid="comment"[^>]*>[\s\S]*?<\/div>/g;
-    const userPattern = /data-testid="comment_author_link"[^>]*>([^<]+)</;
-    const contentPattern = /<div[^>]*data-testid="comment"[^>]*>[\s\S]*?<p[^>]*>(.*?)<\/p>/;
-    const timestampPattern = /<time[^>]*datetime="([^"]+)"/;
-
-    const matches = html.match(commentPattern) || [];
-    
-    for (const match of matches.slice(0, 50)) { // Limit to 50 comments per page
-      const userMatch = match.match(userPattern);
-      const contentMatch = match.match(contentPattern);
-      const timestampMatch = match.match(timestampPattern);
-
-      if (contentMatch) {
-        const content = contentMatch[1].replace(/<[^>]*>/g, '').trim();
-        if (content.length > 10) { // Only meaningful comments
-          let languageCode = 'en'; // Default fallback
-          try {
-            languageCode = await openaiService.detectLanguage(content);
-          } catch (error) {
-            // Fall back to 'en' if OpenAI fails
-            console.warn('Language detection failed, using default:', error instanceof Error ? error.message : String(error));
+    try {
+      // Handle JSON format from Reddit API
+      if (typeof content === 'object' && content.data) {
+        const posts = content.data.children || [];
+        
+        for (const post of posts.slice(0, 30)) { // Limit to 30 posts per page
+          const postData = post.data;
+          
+          if (!postData.title || !postData.selftext) continue;
+          
+          // Extract post content (self-text or title)
+          const postContent = postData.selftext || postData.title;
+          if (postContent.length > 10 && postContent !== '[deleted]' && postContent !== '[removed]') {
+            let languageCode = 'en';
+            try {
+              languageCode = await openaiService.detectLanguage(postContent);
+            } catch (error) {
+              console.warn('Language detection failed, using default:', error instanceof Error ? error.message : String(error));
+            }
+            
+            comments.push({
+              sessionId,
+              sourceUrl: url,
+              anchorUrl: `https://reddit.com${postData.permalink}`,
+              username: postData.author || 'anonymous',
+              content: postContent,
+              datePosted: postData.created_utc ? new Date(postData.created_utc * 1000) : undefined,
+              languageCode,
+              website: 'reddit',
+              metadata: { 
+                extractedAt: new Date().toISOString(),
+                score: postData.score,
+                numComments: postData.num_comments,
+                subreddit: postData.subreddit
+              }
+            });
           }
           
-          comments.push({
-            sessionId,
-            sourceUrl: url,
-            username: userMatch?.[1] || 'anonymous',
-            content,
-            datePosted: timestampMatch ? new Date(timestampMatch[1]) : undefined,
-            languageCode,
-            website: 'reddit',
-            metadata: { extractedAt: new Date().toISOString() }
-          });
+          // Also extract top-level comments if available
+          if (postData.comments && Array.isArray(postData.comments)) {
+            for (const comment of postData.comments.slice(0, 10)) { // Limit comments per post
+              if (comment.body && comment.body !== '[deleted]' && comment.body !== '[removed]') {
+                let languageCode = 'en';
+                try {
+                  languageCode = await openaiService.detectLanguage(comment.body);
+                } catch (error) {
+                  console.warn('Language detection failed, using default:', error instanceof Error ? error.message : String(error));
+                }
+                
+                comments.push({
+                  sessionId,
+                  sourceUrl: url,
+                  anchorUrl: `https://reddit.com${comment.permalink || postData.permalink}`,
+                  username: comment.author || 'anonymous',
+                  content: comment.body,
+                  datePosted: comment.created_utc ? new Date(comment.created_utc * 1000) : undefined,
+                  languageCode,
+                  website: 'reddit',
+                  metadata: { 
+                    extractedAt: new Date().toISOString(),
+                    score: comment.score,
+                    parentId: comment.parent_id,
+                    subreddit: postData.subreddit
+                  }
+                });
+              }
+            }
+          }
+        }
+      } else if (typeof content === 'string') {
+        // Fallback to HTML parsing for non-JSON responses
+        const commentPattern = /<div[^>]*data-testid="comment"[^>]*>[\s\S]*?<\/div>/g;
+        const userPattern = /data-testid="comment_author_link"[^>]*>([^<]+)</;
+        const contentPattern = /<div[^>]*data-testid="comment"[^>]*>[\s\S]*?<p[^>]*>(.*?)<\/p>/;
+        const timestampPattern = /<time[^>]*datetime="([^"]+)"/;
+
+        const matches = content.match(commentPattern) || [];
+        
+        for (const match of matches.slice(0, 50)) {
+          const userMatch = match.match(userPattern);
+          const contentMatch = match.match(contentPattern);
+          const timestampMatch = match.match(timestampPattern);
+
+          if (contentMatch) {
+            const textContent = contentMatch[1].replace(/<[^>]*>/g, '').trim();
+            if (textContent.length > 10) {
+              let languageCode = 'en';
+              try {
+                languageCode = await openaiService.detectLanguage(textContent);
+              } catch (error) {
+                console.warn('Language detection failed, using default:', error instanceof Error ? error.message : String(error));
+              }
+              
+              comments.push({
+                sessionId,
+                sourceUrl: url,
+                username: userMatch?.[1] || 'anonymous',
+                content: textContent,
+                datePosted: timestampMatch ? new Date(timestampMatch[1]) : undefined,
+                languageCode,
+                website: 'reddit',
+                metadata: { extractedAt: new Date().toISOString() }
+              });
+            }
+          }
         }
       }
+    } catch (error) {
+      console.error('Error extracting Reddit comments:', error);
     }
 
     return comments;

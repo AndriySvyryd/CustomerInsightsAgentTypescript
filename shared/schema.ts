@@ -55,11 +55,32 @@ export const crawlQueue = pgTable("crawl_queue", {
   createdAt: timestamp("created_at").notNull().defaultNow(),
 });
 
+export const discoveredSubreddits = pgTable("discovered_subreddits", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  sessionId: varchar("session_id").notNull().references(() => researchSessions.id, { onDelete: 'cascade' }),
+  name: text("name").notNull(),
+  displayName: text("display_name").notNull(),
+  title: text("title"),
+  description: text("description"),
+  subscribers: integer("subscribers"),
+  relevanceScore: integer("relevance_score").notNull().default(0),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+});
+
+export const selectedSubreddits = pgTable("selected_subreddits", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  sessionId: varchar("session_id").notNull().references(() => researchSessions.id, { onDelete: 'cascade' }),
+  subredditName: text("subreddit_name").notNull(),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+});
+
 // Relations
 export const researchSessionsRelations = relations(researchSessions, ({ many }) => ({
   comments: many(comments),
   questions: many(questions),
   crawlQueue: many(crawlQueue),
+  discoveredSubreddits: many(discoveredSubreddits),
+  selectedSubreddits: many(selectedSubreddits),
 }));
 
 export const commentsRelations = relations(comments, ({ one }) => ({
@@ -79,6 +100,20 @@ export const questionsRelations = relations(questions, ({ one }) => ({
 export const crawlQueueRelations = relations(crawlQueue, ({ one }) => ({
   session: one(researchSessions, {
     fields: [crawlQueue.sessionId],
+    references: [researchSessions.id],
+  }),
+}));
+
+export const discoveredSubredditsRelations = relations(discoveredSubreddits, ({ one }) => ({
+  session: one(researchSessions, {
+    fields: [discoveredSubreddits.sessionId],
+    references: [researchSessions.id],
+  }),
+}));
+
+export const selectedSubredditsRelations = relations(selectedSubreddits, ({ one }) => ({
+  session: one(researchSessions, {
+    fields: [selectedSubreddits.sessionId],
     references: [researchSessions.id],
   }),
 }));
@@ -111,13 +146,27 @@ export const insertCrawlQueueSchema = createInsertSchema(crawlQueue).omit({
   createdAt: true,
 });
 
+export const insertDiscoveredSubredditSchema = createInsertSchema(discoveredSubreddits).omit({
+  id: true,
+  createdAt: true,
+});
+
+export const insertSelectedSubredditSchema = createInsertSchema(selectedSubreddits).omit({
+  id: true,
+  createdAt: true,
+});
+
 // Types
 export type InsertResearchSession = z.infer<typeof insertResearchSessionSchema>;
 export type InsertComment = z.infer<typeof insertCommentSchema>;
 export type InsertQuestion = z.infer<typeof insertQuestionSchema>;
 export type InsertCrawlQueue = z.infer<typeof insertCrawlQueueSchema>;
+export type InsertDiscoveredSubreddit = z.infer<typeof insertDiscoveredSubredditSchema>;
+export type InsertSelectedSubreddit = z.infer<typeof insertSelectedSubredditSchema>;
 
 export type ResearchSession = typeof researchSessions.$inferSelect;
 export type Comment = typeof comments.$inferSelect;
 export type Question = typeof questions.$inferSelect;
 export type CrawlQueue = typeof crawlQueue.$inferSelect;
+export type DiscoveredSubreddit = typeof discoveredSubreddits.$inferSelect;
+export type SelectedSubreddit = typeof selectedSubreddits.$inferSelect;

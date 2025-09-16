@@ -1,0 +1,327 @@
+import { useState, useEffect } from "react";
+import { useQuery, useMutation } from "@tanstack/react-query";
+import { Loader2, Search, Users, ExternalLink, CheckCircle } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Badge } from "@/components/ui/badge";
+import { Separator } from "@/components/ui/separator";
+import { useToast } from "@/hooks/use-toast";
+import { apiRequest, queryClient } from "@/lib/queryClient";
+
+interface DiscoveredSubreddit {
+  id: string;
+  sessionId: string;
+  name: string;
+  displayName: string;
+  title: string;
+  description: string;
+  subscribers: number;
+  relevanceScore: number;
+}
+
+interface SelectedSubreddit {
+  id: string;
+  sessionId: string;
+  subredditName: string;
+}
+
+interface SubredditSelectorProps {
+  sessionId: string;
+  onSelectionComplete: (selectedCount: number) => void;
+}
+
+export default function SubredditSelector({ sessionId, onSelectionComplete }: SubredditSelectorProps) {
+  const [selectedSubreddits, setSelectedSubreddits] = useState<string[]>([]);
+  const [isDiscovering, setIsDiscovering] = useState(false);
+  const { toast } = useToast();
+
+  // Fetch discovered subreddits
+  const { data: discoveredSubreddits = [], isLoading: isLoadingDiscovered, refetch: refetchDiscovered } = useQuery<DiscoveredSubreddit[]>({
+    queryKey: ['discovered-subreddits', sessionId],
+    queryFn: async () => {
+      const response = await apiRequest('GET', `/api/sessions/${sessionId}/discovered-subreddits`);
+      return response.json();
+    },
+    enabled: !!sessionId,
+  });
+
+  // Fetch already selected subreddits
+  const { data: existingSelections = [] } = useQuery<SelectedSubreddit[]>({
+    queryKey: ['selected-subreddits', sessionId],
+    queryFn: async () => {
+      const response = await apiRequest('GET', `/api/sessions/${sessionId}/selected-subreddits`);
+      return response.json();
+    },
+    enabled: !!sessionId,
+  });
+
+  // Update selected subreddits when existing selections are loaded
+  useEffect(() => {
+    if (existingSelections.length > 0) {
+      const selected = existingSelections.map(s => s.subredditName);
+      setSelectedSubreddits(selected);
+      onSelectionComplete(selected.length);
+    }
+  }, [existingSelections, onSelectionComplete]);
+
+  // Discover subreddits mutation
+  const discoverMutation = useMutation({
+    mutationFn: async () => {
+      const response = await apiRequest('GET', `/api/sessions/${sessionId}/discover-subreddits`);
+      return response.json();
+    },
+    onSuccess: (data: DiscoveredSubreddit[]) => {
+      toast({
+        title: "Subreddits discovered",
+        description: `Found ${data.length} relevant subreddits to choose from.`,
+      });
+      refetchDiscovered();
+    },
+    onError: () => {
+      toast({
+        title: "Discovery failed",
+        description: "Failed to discover relevant subreddits. Please try again.",
+        variant: "destructive",
+      });
+    },
+  });
+
+  // Save selections mutation
+  const saveSelectionsMutation = useMutation({
+    mutationFn: async (subredditNames: string[]) => {
+      const response = await apiRequest('POST', `/api/sessions/${sessionId}/select-subreddits`, {
+        subredditNames
+      });
+      return response.json();
+    },
+    onSuccess: (data: SelectedSubreddit[]) => {
+      toast({
+        title: "Selections saved",
+        description: `Selected ${data.length} subreddits for crawling.`,
+      });
+      queryClient.invalidateQueries({ queryKey: ['selected-subreddits', sessionId] });
+      onSelectionComplete(data.length);
+    },
+    onError: () => {
+      toast({
+        title: "Save failed",
+        description: "Failed to save subreddit selections.",
+        variant: "destructive",
+      });
+    },
+  });
+
+  const handleDiscover = async () => {
+    setIsDiscovering(true);
+    try {
+      await discoverMutation.mutateAsync();
+    } finally {
+      setIsDiscovering(false);
+    }
+  };
+
+  const handleSubredditToggle = (subredditName: string) => {
+    setSelectedSubreddits(prev => {
+      const newSelection = prev.includes(subredditName)
+        ? prev.filter(name => name !== subredditName)
+        : [...prev, subredditName];
+      
+      return newSelection;
+    });
+  };
+
+  const handleSaveSelections = () => {
+    if (selectedSubreddits.length === 0) {
+      toast({
+        title: "No selections",
+        description: "Please select at least one subreddit to proceed.",
+        variant: "destructive",
+      });
+      return;
+    }
+
+    saveSelectionsMutation.mutate(selectedSubreddits);
+  };
+
+  const formatSubscriberCount = (count: number): string => {
+    if (count >= 1000000) {
+      return `${(count / 1000000).toFixed(1)}M`;
+    } else if (count >= 1000) {
+      return `${(count / 1000).toFixed(1)}K`;
+    }
+    return count.toString();
+  };
+
+  if (isLoadingDiscovered && discoveredSubreddits.length === 0) {
+    return (
+      <Card data-testid="card-subreddit-selector">
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <Search className="w-4 h-4" />
+            Reddit Subreddit Selection
+          </CardTitle>
+          <CardDescription>
+            Discover and select relevant subreddits to crawl for your research.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <div className="flex items-center justify-center py-8">
+            <Loader2 className="w-6 h-6 animate-spin" />
+            <span className="ml-2">Loading subreddits...</span>
+          </div>
+        </CardContent>
+      </Card>
+    );
+  }
+
+  return (
+    <Card data-testid="card-subreddit-selector">
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2">
+          <Search className="w-4 h-4" />
+          Reddit Subreddit Selection
+        </CardTitle>
+        <CardDescription>
+          Discover and select relevant subreddits to crawl for your research.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        {discoveredSubreddits.length === 0 ? (
+          <div className="text-center py-8">
+            <Search className="w-12 h-12 text-muted-foreground mx-auto mb-4" />
+            <h3 className="text-lg font-medium mb-2">No subreddits discovered yet</h3>
+            <p className="text-muted-foreground mb-4">
+              Click below to discover relevant subreddits based on your product.
+            </p>
+            <Button 
+              onClick={handleDiscover}
+              disabled={isDiscovering || discoverMutation.isPending}
+              data-testid="button-discover-subreddits"
+            >
+              {isDiscovering || discoverMutation.isPending ? (
+                <>
+                  <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+                  Discovering...
+                </>
+              ) : (
+                <>
+                  <Search className="w-4 h-4 mr-2" />
+                  Discover Subreddits
+                </>
+              )}
+            </Button>
+          </div>
+        ) : (
+          <>
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Badge variant="secondary" data-testid="badge-discovered-count">
+                  {discoveredSubreddits.length} discovered
+                </Badge>
+                <Badge variant="outline" data-testid="badge-selected-count">
+                  {selectedSubreddits.length} selected
+                </Badge>
+              </div>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={handleDiscover}
+                disabled={isDiscovering || discoverMutation.isPending}
+                data-testid="button-rediscover"
+              >
+                {isDiscovering || discoverMutation.isPending ? (
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                ) : (
+                  <Search className="w-3 h-3" />
+                )}
+              </Button>
+            </div>
+
+            <Separator />
+
+            <div className="space-y-3 max-h-96 overflow-y-auto">
+              {discoveredSubreddits
+                .sort((a, b) => b.relevanceScore - a.relevanceScore)
+                .map((subreddit) => (
+                <div
+                  key={subreddit.id}
+                  className="flex items-start space-x-3 p-3 border rounded-lg hover:bg-muted/50 transition-colors"
+                  data-testid={`subreddit-item-${subreddit.name}`}
+                >
+                  <Checkbox
+                    id={subreddit.id}
+                    checked={selectedSubreddits.includes(subreddit.name)}
+                    onCheckedChange={() => handleSubredditToggle(subreddit.name)}
+                    data-testid={`checkbox-${subreddit.name}`}
+                  />
+                  <div className="flex-1 space-y-1">
+                    <div className="flex items-center gap-2">
+                      <h4 className="font-medium text-sm">{subreddit.displayName}</h4>
+                      {subreddit.subscribers > 0 && (
+                        <Badge variant="outline" className="text-xs">
+                          <Users className="w-3 h-3 mr-1" />
+                          {formatSubscriberCount(subreddit.subscribers)}
+                        </Badge>
+                      )}
+                      {subreddit.relevanceScore > 50 && (
+                        <Badge variant="default" className="text-xs">
+                          <CheckCircle className="w-3 h-3 mr-1" />
+                          High Match
+                        </Badge>
+                      )}
+                    </div>
+                    {subreddit.title && (
+                      <p className="text-sm font-medium text-foreground">
+                        {subreddit.title}
+                      </p>
+                    )}
+                    {subreddit.description && (
+                      <p className="text-xs text-muted-foreground line-clamp-2">
+                        {subreddit.description}
+                      </p>
+                    )}
+                    <a
+                      href={`https://reddit.com/r/${subreddit.name}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center text-xs text-primary hover:underline"
+                    >
+                      <ExternalLink className="w-3 h-3 mr-1" />
+                      View on Reddit
+                    </a>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <Separator />
+
+            <div className="flex items-center justify-between">
+              <p className="text-sm text-muted-foreground">
+                {selectedSubreddits.length > 0 
+                  ? `${selectedSubreddits.length} subreddit${selectedSubreddits.length === 1 ? '' : 's'} selected`
+                  : "No subreddits selected"
+                }
+              </p>
+              <Button
+                onClick={handleSaveSelections}
+                disabled={selectedSubreddits.length === 0 || saveSelectionsMutation.isPending}
+                data-testid="button-save-selections"
+              >
+                {saveSelectionsMutation.isPending ? (
+                  <>
+                    <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+                    Saving...
+                  </>
+                ) : (
+                  "Save Selections"
+                )}
+              </Button>
+            </div>
+          </>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
