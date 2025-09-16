@@ -86,7 +86,19 @@ export class YoutubeExtractor {
 
   async extractComments(url: string, sessionId: string): Promise<InsertComment[]> {
     return this.circuitBreaker.execute(async () => {
-      return this.extractCommentsInternal(url, sessionId);
+      const browserPool = getBrowserPool();
+      
+      if (!browserPool.isBrowserSupported()) {
+        console.warn('Browser functionality unavailable, using fallback YouTube extraction');
+        return this.extractCommentsFallback(url, sessionId);
+      }
+      
+      try {
+        return this.extractCommentsInternal(url, sessionId);
+      } catch (error) {
+        console.warn('Browser extraction failed, falling back to basic method:', error instanceof Error ? error.message : String(error));
+        return this.extractCommentsFallback(url, sessionId);
+      }
     });
   }
 
@@ -774,6 +786,29 @@ export class YoutubeExtractor {
       console.warn('OpenAI batch language detection failed:', error);
       return contents.map(() => 'en');
     }
+  }
+
+  private async extractCommentsFallback(url: string, sessionId: string): Promise<InsertComment[]> {
+    console.log(`Using fallback extraction for YouTube URL: ${url}`);
+    
+    // Create a placeholder comment explaining the limitation
+    const fallbackComment: InsertComment = {
+      sessionId,
+      sourceUrl: url,
+      anchorUrl: url,
+      username: 'system',
+      content: `YouTube comment extraction is temporarily unavailable due to system limitations. Browser-based extraction requires additional system dependencies. The research will continue with other available data sources like Reddit and Stack Overflow.`,
+      datePosted: new Date(),
+      languageCode: 'en',
+      website: 'youtube',
+      metadata: {
+        extractedAt: new Date().toISOString(),
+        extractionMethod: 'fallback',
+        reason: 'browser_unavailable'
+      }
+    };
+    
+    return [fallbackComment];
   }
 
   private sleep(ms: number): Promise<void> {

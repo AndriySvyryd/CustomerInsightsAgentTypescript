@@ -35,6 +35,8 @@ export class BrowserPoolService {
   private config: PoolConfig;
   private healthCheckTimer?: NodeJS.Timeout;
   private isShuttingDown = false;
+  private isBrowserAvailable = false;
+  private initializationAttempted = false;
 
   constructor(config: Partial<PoolConfig> = {}) {
     this.config = {
@@ -72,19 +74,46 @@ export class BrowserPoolService {
   }
 
   private async initializePool(): Promise<void> {
-    console.log(`Initializing browser pool with ${this.config.minBrowsers} browsers...`);
+    if (this.initializationAttempted) return;
+    this.initializationAttempted = true;
     
-    const promises = [];
-    for (let i = 0; i < this.config.minBrowsers; i++) {
-      promises.push(this.createBrowserInstance());
+    console.log(`Attempting to initialize browser pool with ${this.config.minBrowsers} browsers...`);
+    
+    try {
+      // Try to create at least one browser to test if system supports it
+      const testInstance = await this.createBrowserInstance();
+      
+      // If successful, create remaining browsers
+      const promises = [];
+      for (let i = 1; i < this.config.minBrowsers; i++) {
+        promises.push(
+          this.createBrowserInstance().catch((error: unknown) => {
+            const errorMessage = error instanceof Error ? error.message : String(error);
+            console.warn(`Failed to create browser instance ${i + 1}:`, errorMessage);
+            return null;
+          })
+        );
+      }
+      
+      await Promise.all(promises);
+      this.isBrowserAvailable = this.pool.length > 0;
+      
+      if (this.isBrowserAvailable) {
+        console.log(`Browser pool initialized with ${this.pool.length} browsers`);
+      } else {
+        console.warn('Browser pool initialization failed - no browsers available');
+      }
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      console.warn('Browser functionality is not available in this environment:', errorMessage);
+      console.log('The application will continue to run with limited extraction capabilities');
+      this.isBrowserAvailable = false;
     }
-    
-    await Promise.all(promises);
-    console.log(`Browser pool initialized with ${this.pool.length} browsers`);
   }
 
   private async createBrowserInstance(): Promise<BrowserInstance> {
     try {
+      console.log('Attempting to launch browser with Puppeteer...');
       const browser = await puppeteerExtra.launch(this.config.launchOptions);
       
       const instance: BrowserInstance = {
@@ -103,9 +132,19 @@ export class BrowserPoolService {
       });
 
       this.pool.push(instance);
+      console.log('Browser instance created successfully');
       return instance;
     } catch (error) {
-      console.error('Failed to create browser instance:', error);
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      console.error('Failed to create browser instance:', errorMessage);
+      
+      // Check for common system dependency issues
+      if (errorMessage.includes('libglib') || errorMessage.includes('shared libraries')) {
+        console.error('Missing system dependencies for Chrome/Chromium. Browser-based extraction will be disabled.');
+      } else if (errorMessage.includes('No usable sandbox')) {
+        console.error('Sandbox issues detected. Browser-based extraction will be disabled.');
+      }
+      
       throw error;
     }
   }
@@ -183,7 +222,14 @@ export class BrowserPoolService {
     console.log(`Health check complete. Pool size: ${this.pool.length}, Healthy: ${this.pool.filter(i => i.isHealthy).length}`);
   }
 
+  isBrowserSupported(): boolean {
+    return this.isBrowserAvailable;
+  }
+
   async acquirePage(): Promise<{ page: Page; releasePage: () => Promise<void> }> {
+    if (!this.isBrowserAvailable) {
+      throw new Error('Browser functionality is not available. Please check system dependencies.');
+    }
     let selectedInstance: BrowserInstance | null = null;
 
     // Find the best browser instance (healthy, not overloaded)

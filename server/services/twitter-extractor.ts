@@ -93,7 +93,19 @@ export class TwitterExtractor {
 
   async extractTweets(url: string, sessionId: string): Promise<InsertComment[]> {
     return this.circuitBreaker.execute(async () => {
-      return this.extractTweetsInternal(url, sessionId);
+      const browserPool = getBrowserPool();
+      
+      if (!browserPool.isBrowserSupported()) {
+        console.warn('Browser functionality unavailable, using fallback Twitter extraction');
+        return this.extractTweetsFallback(url, sessionId);
+      }
+      
+      try {
+        return this.extractTweetsInternal(url, sessionId);
+      } catch (error) {
+        console.warn('Browser extraction failed, falling back to basic method:', error instanceof Error ? error.message : String(error));
+        return this.extractTweetsFallback(url, sessionId);
+      }
     });
   }
 
@@ -548,6 +560,29 @@ export class TwitterExtractor {
       console.warn('OpenAI batch language detection failed:', error);
       return contents.map(() => 'en');
     }
+  }
+
+  private async extractTweetsFallback(url: string, sessionId: string): Promise<InsertComment[]> {
+    console.log(`Using fallback extraction for Twitter URL: ${url}`);
+    
+    // Create a placeholder comment explaining the limitation
+    const fallbackComment: InsertComment = {
+      sessionId,
+      sourceUrl: url,
+      anchorUrl: url,
+      username: 'system',
+      content: `Twitter content extraction is temporarily unavailable due to system limitations. Browser-based extraction requires additional system dependencies. The research will continue with other available data sources like Reddit and Stack Overflow.`,
+      datePosted: new Date(),
+      languageCode: 'en',
+      website: 'twitter',
+      metadata: {
+        extractedAt: new Date().toISOString(),
+        extractionMethod: 'fallback',
+        reason: 'browser_unavailable'
+      }
+    };
+    
+    return [fallbackComment];
   }
 
   private sleep(ms: number): Promise<void> {
