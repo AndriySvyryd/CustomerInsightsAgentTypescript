@@ -87,8 +87,15 @@ Instructions:
 
       const result = JSON.parse(response.choices[0].message.content || '{"keywords": []}');
       return result.keywords || [];
-    } catch (error) {
+    } catch (error: any) {
       console.error('Error extracting keywords:', error);
+      
+      // Re-throw quota and rate limit errors so fallback logic can handle them
+      if (error?.status === 429 || error?.message?.includes('quota') || error?.message?.includes('rate limit')) {
+        throw error;
+      }
+      
+      // For other errors, return empty array
       return [];
     }
   }

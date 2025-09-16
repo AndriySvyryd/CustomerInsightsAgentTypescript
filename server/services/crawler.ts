@@ -154,14 +154,32 @@ export class CrawlerService {
   }
 
   private generateStackOverflowUrls(searchTerms: string, sessionId: string): InsertCrawlQueue[] {
-    const encodedSearch = encodeURIComponent(searchTerms);
-    return [
-      {
+    // Extract key terms to find relevant tags and questions
+    const terms = searchTerms.toLowerCase().split(/\s+/);
+    const techTerms = terms.filter(term => term.length > 2);
+    
+    // Generate URLs for popular questions with relevant tags
+    const urls: InsertCrawlQueue[] = [];
+    
+    // Try to find questions by tags (more likely to have good content)
+    const primaryTerm = techTerms[0] || 'javascript';
+    urls.push({
+      sessionId,
+      url: `https://stackoverflow.com/questions/tagged/${primaryTerm}?sort=votes&pageSize=50`,
+      website: 'stackoverflow'
+    });
+    
+    // Also try a broader search for recent popular questions
+    if (techTerms.length > 1) {
+      const secondaryTerm = techTerms[1];
+      urls.push({
         sessionId,
-        url: `https://stackoverflow.com/search?q=${encodedSearch}&sort=votes`,
+        url: `https://stackoverflow.com/questions/tagged/${primaryTerm}+${secondaryTerm}?sort=votes&pageSize=50`,
         website: 'stackoverflow'
-      }
-    ];
+      });
+    }
+    
+    return urls;
   }
 
   private async startWorkers(sessionId: string, onUpdate: (update: CrawlUpdate) => void): Promise<void> {
@@ -189,7 +207,11 @@ export class CrawlerService {
   }
 
   private async processCrawlQueue(sessionId: string, onUpdate: (update: CrawlUpdate) => void): Promise<void> {
-    while (true) {
+    let hasProcessableItems = true;
+    let consecutiveFailures = 0;
+    const maxConsecutiveFailures = 5;
+
+    while (hasProcessableItems && consecutiveFailures < maxConsecutiveFailures) {
       try {
         const crawlItem = await storage.getNextCrawlItem(sessionId);
         
@@ -203,6 +225,7 @@ export class CrawlerService {
             sessionId,
             data: { message: 'Crawling and embedding completed' }
           });
+          hasProcessableItems = false;
           break;
         }
 
