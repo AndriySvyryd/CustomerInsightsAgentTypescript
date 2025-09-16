@@ -1,5 +1,4 @@
 import { getBrowserPool } from './browser-pool';
-import { openaiService } from './openai';
 import type { InsertComment } from '@shared/schema';
 
 interface ExtractedYouTubeComment {
@@ -693,49 +692,21 @@ export class YoutubeExtractor {
   private async batchDetectLanguages(contents: string[]): Promise<string[]> {
     if (contents.length === 0) return [];
 
-    // Use heuristic detection first to save costs
+    console.log('[YouTube Extractor] Using cost-optimized heuristic language detection for batch processing');
+    
+    // Use heuristic detection only - no OpenAI calls to save costs
     const results: string[] = [];
-    const needsOpenAI: { index: number; content: string }[] = [];
 
     for (let i = 0; i < contents.length; i++) {
       const content = contents[i];
       const heuristicLang = this.detectLanguageHeuristic(content);
-      
-      if (heuristicLang) {
-        results[i] = heuristicLang;
-      } else {
-        needsOpenAI.push({ index: i, content });
-      }
-    }
-
-    // Batch remaining content for OpenAI detection
-    if (needsOpenAI.length > 0) {
-      try {
-        // Process in smaller batches to avoid token limits
-        const batchSize = 5;
-        for (let i = 0; i < needsOpenAI.length; i += batchSize) {
-          const batch = needsOpenAI.slice(i, i + batchSize);
-          const batchContents = batch.map(item => item.content);
-          
-          const batchLanguages = await this.detectLanguagesBatch(batchContents);
-          
-          batch.forEach((item, index) => {
-            results[item.index] = batchLanguages[index] || 'en';
-          });
-        }
-      } catch (error) {
-        console.warn('Batch language detection failed, using fallback:', error);
-        // Fill remaining with 'en'
-        needsOpenAI.forEach(item => {
-          results[item.index] = 'en';
-        });
-      }
+      results[i] = heuristicLang; // detectLanguageHeuristic now always returns a language code
     }
 
     return results;
   }
 
-  private detectLanguageHeuristic(content: string): string | null {
+  private detectLanguageHeuristic(content: string): string {
     // Simple heuristic-based language detection to save costs
     const text = content.toLowerCase();
     
@@ -774,13 +745,24 @@ export class YoutubeExtractor {
       return 'ar';
     }
     
-    return null; // Needs OpenAI detection
+    // Korean indicators
+    if (/[\uac00-\ud7af]/.test(text)) {
+      return 'ko';
+    }
+    
+    // Russian indicators
+    if (/[\u0400-\u04ff]/.test(text)) {
+      return 'ru';
+    }
+    
+    // Default to English for YouTube content
+    return 'en';
   }
 
   private async detectLanguagesBatch(contents: string[]): Promise<string[]> {
-    // Skip OpenAI entirely due to quota limits, use heuristic detection for all contents
-    console.log('[YouTube Extractor] Using batch heuristic language detection due to OpenAI quota limits');
-    return contents.map(content => this.detectLanguageHeuristic(content) || 'en');
+    // Cost-optimized heuristic detection only - no OpenAI calls
+    console.log('[YouTube Extractor] Using cost-optimized heuristic batch language detection');
+    return contents.map(content => this.detectLanguageHeuristic(content));
   }
 
   private async extractCommentsFallback(url: string, sessionId: string): Promise<InsertComment[]> {
@@ -882,7 +864,7 @@ export class YoutubeExtractor {
           const enrichedComments = videoComments.map(comment => ({
             ...comment,
             metadata: {
-              ...comment.metadata,
+              ...(comment.metadata || {}),
               videoTitle: videoTitle,
               sourceType: 'youtube_api'
             }

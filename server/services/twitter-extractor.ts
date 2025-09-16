@@ -1,5 +1,4 @@
 import { getBrowserPool } from './browser-pool';
-import { openaiService } from './openai';
 import type { InsertComment } from '@shared/schema';
 
 interface ExtractedTweet {
@@ -461,75 +460,46 @@ export class TwitterExtractor {
   private async batchDetectLanguages(contents: string[]): Promise<string[]> {
     if (contents.length === 0) return [];
 
-    // Use heuristic detection first to save costs
+    console.log('[Twitter Extractor] Using cost-optimized heuristic language detection for batch processing');
+    
+    // Use heuristic detection only - no OpenAI calls to save costs
     const results: string[] = [];
-    const needsOpenAI: { index: number; content: string }[] = [];
 
     for (let i = 0; i < contents.length; i++) {
       const content = contents[i];
       const heuristicLang = this.detectLanguageHeuristic(content);
-      
-      if (heuristicLang) {
-        results[i] = heuristicLang;
-      } else {
-        needsOpenAI.push({ index: i, content });
-      }
-    }
-
-    // Batch remaining content for OpenAI detection
-    if (needsOpenAI.length > 0) {
-      try {
-        // Process in smaller batches to avoid token limits
-        const batchSize = 5;
-        for (let i = 0; i < needsOpenAI.length; i += batchSize) {
-          const batch = needsOpenAI.slice(i, i + batchSize);
-          const batchContents = batch.map(item => item.content);
-          
-          // Use OpenAI batch detection (assuming we implement this)
-          const batchLanguages = await this.detectLanguagesBatch(batchContents);
-          
-          batch.forEach((item, index) => {
-            results[item.index] = batchLanguages[index] || 'en';
-          });
-        }
-      } catch (error) {
-        console.warn('Batch language detection failed, using fallback:', error);
-        // Fill remaining with 'en'
-        needsOpenAI.forEach(item => {
-          results[item.index] = 'en';
-        });
-      }
+      results[i] = heuristicLang; // detectLanguageHeuristic now always returns a language code
     }
 
     return results;
   }
 
-  private detectLanguageHeuristic(content: string): string | null {
+  private detectLanguageHeuristic(content: string): string {
     // Simple heuristic-based language detection to save costs
     const text = content.toLowerCase();
     
     // English indicators
-    if (/\b(the|and|is|are|was|were|have|has|will|would|could|should)\b/.test(text)) {
+    if (/\b(the|and|is|are|was|were|have|has|will|would|could|should|this|that)\b/.test(text)) {
       return 'en';
     }
     
     // Spanish indicators
-    if (/\b(el|la|es|son|y|de|en|un|una|que|con|por)\b/.test(text)) {
+    if (/\b(el|la|es|son|y|de|en|un|una|que|con|por|como|pero)\b/.test(text)) {
       return 'es';
     }
     
     // French indicators
-    if (/\b(le|la|les|est|sont|et|de|dans|un|une|que|avec|pour)\b/.test(text)) {
+    if (/\b(le|la|les|est|sont|et|de|dans|un|une|que|avec|pour|comme|mais)\b/.test(text)) {
       return 'fr';
     }
     
     // German indicators
-    if (/\b(der|die|das|ist|sind|und|von|in|ein|eine|dass|mit|für)\b/.test(text)) {
+    if (/\b(der|die|das|ist|sind|und|von|in|ein|eine|dass|mit|für|wie|aber)\b/.test(text)) {
       return 'de';
     }
     
     // Portuguese indicators  
-    if (/\b(o|a|os|as|é|são|e|de|em|um|uma|que|com|para)\b/.test(text)) {
+    if (/\b(o|a|os|as|é|são|e|de|em|um|uma|que|com|para|como|mas)\b/.test(text)) {
       return 'pt';
     }
     
@@ -543,24 +513,24 @@ export class TwitterExtractor {
       return 'ar';
     }
     
-    return null; // Needs OpenAI detection
+    // Korean indicators
+    if (/[\uac00-\ud7af]/.test(text)) {
+      return 'ko';
+    }
+    
+    // Russian indicators
+    if (/[\u0400-\u04ff]/.test(text)) {
+      return 'ru';
+    }
+    
+    // Default to English for social media content
+    return 'en';
   }
 
   private async detectLanguagesBatch(contents: string[]): Promise<string[]> {
-    try {
-      // Combine multiple contents into one request to save costs
-      const combinedText = contents.join('\n---SEPARATOR---\n');
-      const prompt = `Detect the language of each text segment separated by "---SEPARATOR---". Return only language codes separated by commas (e.g., "en,es,fr"). Text segments:\n\n${combinedText}`;
-      
-      const result = await openaiService.detectLanguage(prompt);
-      const languages = result.split(',').map(lang => lang.trim());
-      
-      // Ensure we have a language for each content
-      return contents.map((_, index) => languages[index] || 'en');
-    } catch (error) {
-      console.warn('OpenAI batch language detection failed:', error);
-      return contents.map(() => 'en');
-    }
+    // Cost-optimized heuristic detection only - no OpenAI calls
+    console.log('[Twitter Extractor] Using cost-optimized heuristic batch language detection');
+    return contents.map(content => this.detectLanguageHeuristic(content));
   }
 
   private async extractTweetsFallback(url: string, sessionId: string): Promise<InsertComment[]> {

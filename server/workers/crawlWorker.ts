@@ -1,9 +1,62 @@
 import { parentPort } from 'worker_threads';
 import { storage } from '../storage';
-import { openaiService } from '../services/openai';
 import { getTwitterExtractor } from '../services/twitter-extractor';
 import { getYoutubeExtractor } from '../services/youtube-extractor';
 import type { InsertComment } from '@shared/schema';
+
+// Cost-optimized heuristic language detection function
+function detectLanguageHeuristic(content: string): string {
+  // Simple heuristic-based language detection to save costs
+  const text = content.toLowerCase();
+  
+  // English indicators
+  if (/\b(the|and|is|are|was|were|have|has|will|would|could|should|this|that|function|method|class|variable)\b/.test(text)) {
+    return 'en';
+  }
+  
+  // Spanish indicators
+  if (/\b(el|la|es|son|y|de|en|un|una|que|con|por|como|pero|función|método|clase|variable)\b/.test(text)) {
+    return 'es';
+  }
+  
+  // French indicators
+  if (/\b(le|la|les|est|sont|et|de|dans|un|une|que|avec|pour|comme|mais|fonction|méthode|classe|variable)\b/.test(text)) {
+    return 'fr';
+  }
+  
+  // German indicators
+  if (/\b(der|die|das|ist|sind|und|von|in|ein|eine|dass|mit|für|wie|aber|funktion|methode|klasse|variable)\b/.test(text)) {
+    return 'de';
+  }
+  
+  // Portuguese indicators  
+  if (/\b(o|a|os|as|é|são|e|de|em|um|uma|que|com|para|como|mas|função|método|classe|variável)\b/.test(text)) {
+    return 'pt';
+  }
+  
+  // Japanese indicators (basic detection)
+  if (/[\u3040-\u309f\u30a0-\u30ff\u4e00-\u9faf]/.test(text)) {
+    return 'ja';
+  }
+  
+  // Arabic indicators
+  if (/[\u0600-\u06ff]/.test(text)) {
+    return 'ar';
+  }
+  
+  // Korean indicators
+  if (/[\uac00-\ud7af]/.test(text)) {
+    return 'ko';
+  }
+  
+  // Russian indicators
+  if (/[\u0400-\u04ff]/.test(text)) {
+    return 'ru';
+  }
+  
+  // Default to English for web content
+  return 'en';
+}
 
 // Simple web scraping implementation
 // Note: In production, you would use proper APIs where available
@@ -70,7 +123,8 @@ async function extractRedditComments(html: string, url: string): Promise<InsertC
     if (contentMatch) {
       const content = contentMatch[1].replace(/<[^>]*>/g, '').trim();
       if (content.length > 10) { // Only meaningful comments
-        const languageCode = await openaiService.detectLanguage(content);
+        const languageCode = detectLanguageHeuristic(content);
+        console.log('[Reddit Extractor] Using cost-optimized heuristic language detection:', languageCode);
         
         comments.push({
           sessionId: '', // Will be set by caller
@@ -111,7 +165,8 @@ async function extractStackOverflowComments(html: string, url: string): Promise<
     if (contentMatch) {
       const content = contentMatch[1].replace(/<[^>]*>/g, '').trim();
       if (content.length > 10) {
-        const languageCode = await openaiService.detectLanguage(content);
+        const languageCode = detectLanguageHeuristic(content);
+        console.log('[StackOverflow Extractor] Using cost-optimized heuristic language detection:', languageCode);
         
         comments.push({
           sessionId: '',
@@ -148,7 +203,8 @@ async function extractGenericComments(html: string, url: string, website: string
     for (const match of matches.slice(0, 20)) {
       const content = match.replace(/<[^>]*>/g, '').trim();
       if (content.length > 20) {
-        const languageCode = await openaiService.detectLanguage(content);
+        const languageCode = detectLanguageHeuristic(content);
+        console.log('[Generic Extractor] Using cost-optimized heuristic language detection:', languageCode);
         
         comments.push({
           sessionId: '',
