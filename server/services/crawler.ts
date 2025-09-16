@@ -2,6 +2,7 @@ import { Worker } from "worker_threads";
 import { storage } from "../storage";
 import { vectorDbService } from "./vectordb";
 import { openaiService } from "./openai";
+import { getTwitterExtractor } from "./twitter-extractor";
 import type { ResearchSession, InsertCrawlQueue } from "@shared/schema";
 import path from "path";
 import { fileURLToPath } from "url";
@@ -424,7 +425,8 @@ export class CrawlerService {
           comments.push(...await this.extractRedditComments(content, url, sessionId));
           break;
         case 'twitter':
-          comments.push(...await this.extractTwitterComments(content as string, url, sessionId));
+          const twitterExtractor = getTwitterExtractor();
+          comments.push(...await twitterExtractor.extractTweets(url, sessionId));
           break;
         case 'youtube':
           comments.push(...await this.extractYouTubeComments(content as string, url, sessionId));
@@ -561,48 +563,7 @@ export class CrawlerService {
     return comments;
   }
 
-  private async extractTwitterComments(html: string, url: string, sessionId: string): Promise<any[]> {
-    const comments: any[] = [];
-    
-    // Basic Twitter/X extraction patterns
-    const tweetPattern = /<article[^>]*data-testid="tweet"[^>]*>[\s\S]*?<\/article>/g;
-    const userPattern = /data-testid="User-Name"[^>]*>[\s\S]*?<span[^>]*>([^<]+)<\/span>/;
-    const contentPattern = /data-testid="tweetText"[^>]*>[\s\S]*?<span[^>]*>(.*?)<\/span>/;
-    const timestampPattern = /<time[^>]*datetime="([^"]+)"/;
-
-    const matches = html.match(tweetPattern) || [];
-    
-    for (const match of matches.slice(0, 30)) {
-      const userMatch = match.match(userPattern);
-      const contentMatch = match.match(contentPattern);
-      const timestampMatch = match.match(timestampPattern);
-
-      if (contentMatch) {
-        const content = contentMatch[1].replace(/<[^>]*>/g, '').trim();
-        if (content.length > 10) {
-          let languageCode = 'en';
-          try {
-            languageCode = await openaiService.detectLanguage(content);
-          } catch (error) {
-            console.warn('Language detection failed, using default:', error instanceof Error ? error.message : String(error));
-          }
-          
-          comments.push({
-            sessionId,
-            sourceUrl: url,
-            username: userMatch?.[1] || 'anonymous',
-            content,
-            datePosted: timestampMatch ? new Date(timestampMatch[1]) : undefined,
-            languageCode,
-            website: 'twitter',
-            metadata: { extractedAt: new Date().toISOString() }
-          });
-        }
-      }
-    }
-
-    return comments;
-  }
+  // Twitter extraction is now handled by the consolidated TwitterExtractor service
 
   private async extractYouTubeComments(html: string, url: string, sessionId: string): Promise<any[]> {
     const comments: any[] = [];
@@ -633,7 +594,7 @@ export class CrawlerService {
         try {
           languageCode = await openaiService.detectLanguage(content);
         } catch (error) {
-          console.warn('Language detection failed, using default:', error.message);
+          console.warn('Language detection failed, using default:', error instanceof Error ? error.message : String(error));
         }
         
         comments.push({
@@ -670,7 +631,7 @@ export class CrawlerService {
       }
       
       // Add question URLs to crawl queue for this session
-      for (const questionUrl of questionUrls) {
+      for (const questionUrl of Array.from(questionUrls)) {
         await storage.addToCrawlQueue({
           sessionId,
           url: questionUrl,

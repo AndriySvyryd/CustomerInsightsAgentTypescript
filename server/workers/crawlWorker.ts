@@ -1,11 +1,12 @@
 import { parentPort } from 'worker_threads';
 import { storage } from '../storage';
 import { openaiService } from '../services/openai';
+import { getTwitterExtractor } from '../services/twitter-extractor';
 import type { InsertComment } from '@shared/schema';
 
 // Simple web scraping implementation
 // Note: In production, you would use proper APIs where available
-async function crawlUrl(url: string, website: string): Promise<InsertComment[]> {
+async function crawlUrl(url: string, website: string, sessionId: string): Promise<InsertComment[]> {
   try {
     const response = await fetch(url, {
       headers: {
@@ -26,7 +27,8 @@ async function crawlUrl(url: string, website: string): Promise<InsertComment[]> 
         comments.push(...await extractRedditComments(html, url));
         break;
       case 'twitter':
-        comments.push(...await extractTwitterComments(html, url));
+        const twitterExtractor = getTwitterExtractor();
+        comments.push(...await twitterExtractor.extractTweets(url, sessionId));
         break;
       case 'youtube':
         comments.push(...await extractYouTubeComments(html, url));
@@ -85,43 +87,7 @@ async function extractRedditComments(html: string, url: string): Promise<InsertC
   return comments;
 }
 
-async function extractTwitterComments(html: string, url: string): Promise<InsertComment[]> {
-  const comments: InsertComment[] = [];
-  
-  // Basic Twitter/X extraction patterns
-  const tweetPattern = /<article[^>]*data-testid="tweet"[^>]*>[\s\S]*?<\/article>/g;
-  const userPattern = /data-testid="User-Name"[^>]*>[\s\S]*?<span[^>]*>([^<]+)<\/span>/;
-  const contentPattern = /data-testid="tweetText"[^>]*>[\s\S]*?<span[^>]*>(.*?)<\/span>/;
-  const timestampPattern = /<time[^>]*datetime="([^"]+)"/;
-
-  const matches = html.match(tweetPattern) || [];
-  
-  for (const match of matches.slice(0, 30)) {
-    const userMatch = match.match(userPattern);
-    const contentMatch = match.match(contentPattern);
-    const timestampMatch = match.match(timestampPattern);
-
-    if (contentMatch) {
-      const content = contentMatch[1].replace(/<[^>]*>/g, '').trim();
-      if (content.length > 10) {
-        const languageCode = await openaiService.detectLanguage(content);
-        
-        comments.push({
-          sessionId: '',
-          sourceUrl: url,
-          username: userMatch?.[1] || 'anonymous',
-          content,
-          datePosted: timestampMatch ? new Date(timestampMatch[1]) : undefined,
-          languageCode,
-          website: 'twitter',
-          metadata: { extractedAt: new Date().toISOString() }
-        });
-      }
-    }
-  }
-
-  return comments;
-}
+// Twitter extraction is now handled by the consolidated TwitterExtractor service
 
 async function extractYouTubeComments(html: string, url: string): Promise<InsertComment[]> {
   const comments: InsertComment[] = [];
@@ -264,7 +230,7 @@ parentPort?.on('message', async ({ sessionId }) => {
     });
 
     // Crawl the URL
-    const extractedComments = await crawlUrl(crawlItem.url, crawlItem.website);
+    const extractedComments = await crawlUrl(crawlItem.url, crawlItem.website, sessionId);
     
     // Save comments to database
     for (const comment of extractedComments) {

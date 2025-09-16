@@ -1,0 +1,577 @@
+import { getBrowserPool } from './browser-pool';
+import { openaiService } from './openai';
+import type { InsertComment } from '@shared/schema';
+
+interface ExtractedTweet {
+  username: string;
+  content: string;
+  timestamp: string | null;
+  tweetUrl: string | null;
+  metrics?: {
+    likes?: number;
+    retweets?: number;
+    replies?: number;
+  };
+}
+
+interface RateLimitConfig {
+  maxRetries: number;
+  baseDelay: number;
+  maxDelay: number;
+  jitterRange: number;
+}
+
+interface CircuitBreakerConfig {
+  failureThreshold: number;
+  recoveryTimeout: number;
+  monitoringPeriod: number;
+}
+
+class CircuitBreaker {
+  private failures = 0;
+  private lastFailureTime = 0;
+  private state: 'closed' | 'open' | 'half-open' = 'closed';
+
+  constructor(private config: CircuitBreakerConfig) {}
+
+  async execute<T>(operation: () => Promise<T>): Promise<T> {
+    if (this.state === 'open') {
+      if (Date.now() - this.lastFailureTime > this.config.recoveryTimeout) {
+        this.state = 'half-open';
+      } else {
+        throw new Error('Circuit breaker is open');
+      }
+    }
+
+    try {
+      const result = await operation();
+      this.onSuccess();
+      return result;
+    } catch (error) {
+      this.onFailure();
+      throw error;
+    }
+  }
+
+  private onSuccess(): void {
+    this.failures = 0;
+    this.state = 'closed';
+  }
+
+  private onFailure(): void {
+    this.failures++;
+    this.lastFailureTime = Date.now();
+    
+    if (this.failures >= this.config.failureThreshold) {
+      this.state = 'open';
+    }
+  }
+
+  getState(): string {
+    return this.state;
+  }
+}
+
+export class TwitterExtractor {
+  private rateLimitConfig: RateLimitConfig = {
+    maxRetries: 3,
+    baseDelay: 2000,
+    maxDelay: 30000,
+    jitterRange: 0.1
+  };
+
+  private circuitBreaker = new CircuitBreaker({
+    failureThreshold: 5,
+    recoveryTimeout: 60000, // 1 minute
+    monitoringPeriod: 300000 // 5 minutes
+  });
+
+  private languageDetectionBatch: string[] = [];
+  private batchTimer?: NodeJS.Timeout;
+  private readonly BATCH_SIZE = 10;
+  private readonly BATCH_TIMEOUT = 5000; // 5 seconds
+
+  async extractTweets(url: string, sessionId: string): Promise<InsertComment[]> {
+    return this.circuitBreaker.execute(async () => {
+      return this.extractTweetsInternal(url, sessionId);
+    });
+  }
+
+  private async extractTweetsInternal(url: string, sessionId: string): Promise<InsertComment[]> {
+    const browserPool = getBrowserPool();
+    const { page, releasePage } = await browserPool.acquirePage();
+
+    try {
+      console.log(`Extracting tweets from: ${url}`);
+      
+      // Navigate with retry logic
+      await this.navigateWithRetry(page, url);
+
+      // Wait for initial content to load
+      try {
+        await page.waitForSelector('article[data-testid="tweet"]', { 
+          timeout: 15000,
+          visible: true 
+        });
+      } catch (error) {
+        console.warn('Initial tweet selector not found, attempting alternative selectors');
+        
+        // Try alternative selectors
+        const alternatives = [
+          '[data-testid="tweetText"]',
+          '[data-testid="tweet"]',
+          'article[role="article"]'
+        ];
+
+        let found = false;
+        for (const selector of alternatives) {
+          try {
+            await page.waitForSelector(selector, { timeout: 5000 });
+            found = true;
+            break;
+          } catch (e) {
+            continue;
+          }
+        }
+
+        if (!found) {
+          throw new Error('No tweets found on page - may be rate limited or blocked');
+        }
+      }
+
+      // Handle potential login/consent walls
+      await this.handleLoginWalls(page);
+
+      // Perform controlled scrolling to load more tweets
+      const extractedTweets = await this.performControlledScrolling(page);
+
+      // Convert to InsertComment format with optimized language detection
+      const comments = await this.convertToComments(extractedTweets, url, sessionId);
+
+      console.log(`Successfully extracted ${comments.length} tweets from ${url}`);
+      return comments;
+
+    } finally {
+      await releasePage();
+    }
+  }
+
+  private async navigateWithRetry(page: any, url: string): Promise<void> {
+    for (let attempt = 0; attempt <= this.rateLimitConfig.maxRetries; attempt++) {
+      try {
+        await page.goto(url, {
+          waitUntil: 'networkidle2',
+          timeout: 30000
+        });
+        return; // Success, exit retry loop
+      } catch (error) {
+        if (attempt === this.rateLimitConfig.maxRetries) {
+          throw new Error(`Failed to navigate to ${url} after ${this.rateLimitConfig.maxRetries + 1} attempts: ${error}`);
+        }
+
+        const delay = this.calculateBackoffDelay(attempt);
+        console.warn(`Navigation attempt ${attempt + 1} failed for ${url}, retrying in ${delay}ms:`, error instanceof Error ? error.message : String(error));
+        await this.sleep(delay);
+      }
+    }
+  }
+
+  private calculateBackoffDelay(attempt: number): number {
+    const exponentialDelay = this.rateLimitConfig.baseDelay * Math.pow(2, attempt);
+    const clampedDelay = Math.min(exponentialDelay, this.rateLimitConfig.maxDelay);
+    
+    // Add jitter to avoid thundering herd
+    const jitter = clampedDelay * this.rateLimitConfig.jitterRange * Math.random();
+    return Math.floor(clampedDelay + jitter);
+  }
+
+  private async handleLoginWalls(page: any): Promise<void> {
+    try {
+      // Check for common login/consent prompts and try to dismiss them
+      const selectors = [
+        '[data-testid="app-bar-close"]', // Close button
+        '[data-testid="xMigrationBottomBar"] button', // Migration bar close
+        '[aria-label="Close"]', // Generic close
+        '[data-testid="BottomBar"] button', // Bottom bar close
+      ];
+
+      for (const selector of selectors) {
+        try {
+          const element = await page.$(selector);
+          if (element) {
+            await element.click();
+            await this.sleep(1000);
+            console.log(`Dismissed modal/popup using selector: ${selector}`);
+          }
+        } catch (e) {
+          // Ignore errors for optional cleanup
+        }
+      }
+
+      // Check if we hit a login wall
+      const loginIndicators = [
+        '[data-testid="loginButton"]',
+        '[data-testid="signup"]',
+        'text=Sign in to X'
+      ];
+
+      for (const indicator of loginIndicators) {
+        try {
+          const element = await page.$(indicator);
+          if (element) {
+            console.warn('Detected login wall - extraction may be limited');
+            break;
+          }
+        } catch (e) {
+          // Continue checking
+        }
+      }
+    } catch (error) {
+      console.warn('Error handling login walls:', error);
+      // Don't throw - continue with extraction
+    }
+  }
+
+  private async performControlledScrolling(page: any): Promise<ExtractedTweet[]> {
+    const extractedTweets = new Set<string>(); // Use Set to avoid duplicates
+    const tweetData: ExtractedTweet[] = [];
+    
+    let previousTweetCount = 0;
+    let scrollAttempts = 0;
+    const maxScrolls = 15; // Limit scrolling to avoid infinite loops
+    const maxStagnantAttempts = 3;
+    let stagnantAttempts = 0;
+
+    while (scrollAttempts < maxScrolls && stagnantAttempts < maxStagnantAttempts) {
+      // Extract tweets from current view
+      const currentTweets = await this.extractTweetsFromCurrentView(page);
+      
+      // Add new unique tweets
+      let newTweetsAdded = 0;
+      for (const tweet of currentTweets) {
+        const tweetKey = `${tweet.username}-${tweet.content.substring(0, 50)}`;
+        if (!extractedTweets.has(tweetKey)) {
+          extractedTweets.add(tweetKey);
+          tweetData.push(tweet);
+          newTweetsAdded++;
+        }
+      }
+
+      console.log(`Scroll ${scrollAttempts + 1}: Found ${currentTweets.length} tweets, ${newTweetsAdded} new, total unique: ${tweetData.length}`);
+
+      // Check if we're getting new content
+      if (tweetData.length === previousTweetCount) {
+        stagnantAttempts++;
+        console.log(`No new tweets found, stagnant attempts: ${stagnantAttempts}`);
+      } else {
+        stagnantAttempts = 0; // Reset if we found new content
+      }
+
+      previousTweetCount = tweetData.length;
+
+      // Break if we have enough tweets
+      if (tweetData.length >= 50) {
+        console.log('Reached target tweet count, stopping scroll');
+        break;
+      }
+
+      // Scroll down with smooth scrolling
+      await this.performSmartScroll(page);
+      
+      // Wait for new content to load
+      await this.sleep(2000);
+      scrollAttempts++;
+    }
+
+    console.log(`Scrolling completed. Total unique tweets extracted: ${tweetData.length}`);
+    return tweetData;
+  }
+
+  private async performSmartScroll(page: any): Promise<void> {
+    try {
+      // Perform smooth, human-like scrolling
+      await page.evaluate(() => {
+        return new Promise<void>((resolve) => {
+          let totalHeight = 0;
+          const distance = 300; // Scroll distance per step
+          const timer = setInterval(() => {
+            const scrollHeight = document.body.scrollHeight;
+            window.scrollBy(0, distance);
+            totalHeight += distance;
+
+            // Stop if we've scrolled a reasonable amount or hit bottom
+            if (totalHeight >= scrollHeight || totalHeight >= 2000) {
+              clearInterval(timer);
+              resolve();
+            }
+          }, 100);
+        });
+      });
+    } catch (error) {
+      console.warn('Error during smart scroll:', error);
+    }
+  }
+
+  private async extractTweetsFromCurrentView(page: any): Promise<ExtractedTweet[]> {
+    try {
+      return await page.evaluate(() => {
+        const tweets: ExtractedTweet[] = [];
+        const tweetElements = document.querySelectorAll('article[data-testid="tweet"]');
+        
+        for (let i = 0; i < tweetElements.length; i++) {
+          const tweet = tweetElements[i];
+          
+          try {
+            // Extract username with multiple fallbacks
+            let username = 'anonymous';
+            const usernameSelectors = [
+              '[data-testid="User-Name"] span',
+              '[data-testid="User-Names"] span:first-child',
+              '[data-testid="User-Names"] a span',
+              'a[role="link"] span span'
+            ];
+            
+            for (const selector of usernameSelectors) {
+              const element = tweet.querySelector(selector);
+              if (element && element.textContent && element.textContent.trim()) {
+                username = element.textContent.trim();
+                break;
+              }
+            }
+
+            // Extract tweet content with fallbacks
+            let content = '';
+            const contentSelectors = [
+              '[data-testid="tweetText"]',
+              '[data-testid="tweet"] span[lang]',
+              'div[lang] span'
+            ];
+
+            for (const selector of contentSelectors) {
+              const element = tweet.querySelector(selector);
+              if (element && element.textContent && element.textContent.trim()) {
+                content = element.textContent.trim();
+                break;
+              }
+            }
+
+            // Skip if no content found
+            if (!content || content.length < 10) continue;
+
+            // Extract timestamp
+            let timestamp: string | null = null;
+            const timeElement = tweet.querySelector('time');
+            if (timeElement) {
+              timestamp = timeElement.getAttribute('datetime');
+            }
+
+            // Extract tweet URL
+            let tweetUrl: string | null = null;
+            const linkElement = tweet.querySelector('a[href*="/status/"]');
+            if (linkElement) {
+              const href = linkElement.getAttribute('href');
+              tweetUrl = href ? `https://twitter.com${href}` : null;
+            }
+
+            // Extract metrics (optional)
+            const metrics: { likes?: number; retweets?: number; replies?: number } = {};
+            
+            // Extract like count
+            const likeElement = tweet.querySelector('[data-testid="like"] span, [data-testid="Unlike"] span');
+            if (likeElement && likeElement.textContent) {
+              const likeText = likeElement.textContent.trim();
+              const likeCount = parseInt(likeText.replace(/[,K]/g, '')) || 0;
+              metrics.likes = likeCount;
+            }
+
+            // Extract retweet count
+            const retweetElement = tweet.querySelector('[data-testid="retweet"] span, [data-testid="unretweet"] span');
+            if (retweetElement && retweetElement.textContent) {
+              const retweetText = retweetElement.textContent.trim();
+              const retweetCount = parseInt(retweetText.replace(/[,K]/g, '')) || 0;
+              metrics.retweets = retweetCount;
+            }
+
+            tweets.push({
+              username,
+              content,
+              timestamp,
+              tweetUrl,
+              metrics
+            });
+
+          } catch (error) {
+            console.warn('Error extracting individual tweet:', error);
+          }
+        }
+        
+        return tweets;
+      });
+    } catch (error) {
+      console.error('Error extracting tweets from current view:', error);
+      return [];
+    }
+  }
+
+  private async convertToComments(tweets: ExtractedTweet[], sourceUrl: string, sessionId: string): Promise<InsertComment[]> {
+    const comments: InsertComment[] = [];
+    
+    // Batch language detection to optimize costs
+    const contents = tweets.map(tweet => tweet.content);
+    const languageCodes = await this.batchDetectLanguages(contents);
+
+    for (let i = 0; i < tweets.length; i++) {
+      const tweet = tweets[i];
+      const languageCode = languageCodes[i] || 'en';
+
+      comments.push({
+        sessionId,
+        sourceUrl,
+        anchorUrl: tweet.tweetUrl || sourceUrl,
+        username: tweet.username,
+        content: tweet.content,
+        datePosted: tweet.timestamp ? new Date(tweet.timestamp) : undefined,
+        languageCode,
+        website: 'twitter',
+        metadata: {
+          extractedAt: new Date().toISOString(),
+          extractionMethod: 'puppeteer-pooled',
+          metrics: tweet.metrics,
+          circuitBreakerState: this.circuitBreaker.getState()
+        }
+      });
+    }
+
+    return comments;
+  }
+
+  private async batchDetectLanguages(contents: string[]): Promise<string[]> {
+    if (contents.length === 0) return [];
+
+    // Use heuristic detection first to save costs
+    const results: string[] = [];
+    const needsOpenAI: { index: number; content: string }[] = [];
+
+    for (let i = 0; i < contents.length; i++) {
+      const content = contents[i];
+      const heuristicLang = this.detectLanguageHeuristic(content);
+      
+      if (heuristicLang) {
+        results[i] = heuristicLang;
+      } else {
+        needsOpenAI.push({ index: i, content });
+      }
+    }
+
+    // Batch remaining content for OpenAI detection
+    if (needsOpenAI.length > 0) {
+      try {
+        // Process in smaller batches to avoid token limits
+        const batchSize = 5;
+        for (let i = 0; i < needsOpenAI.length; i += batchSize) {
+          const batch = needsOpenAI.slice(i, i + batchSize);
+          const batchContents = batch.map(item => item.content);
+          
+          // Use OpenAI batch detection (assuming we implement this)
+          const batchLanguages = await this.detectLanguagesBatch(batchContents);
+          
+          batch.forEach((item, index) => {
+            results[item.index] = batchLanguages[index] || 'en';
+          });
+        }
+      } catch (error) {
+        console.warn('Batch language detection failed, using fallback:', error);
+        // Fill remaining with 'en'
+        needsOpenAI.forEach(item => {
+          results[item.index] = 'en';
+        });
+      }
+    }
+
+    return results;
+  }
+
+  private detectLanguageHeuristic(content: string): string | null {
+    // Simple heuristic-based language detection to save costs
+    const text = content.toLowerCase();
+    
+    // English indicators
+    if (/\b(the|and|is|are|was|were|have|has|will|would|could|should)\b/.test(text)) {
+      return 'en';
+    }
+    
+    // Spanish indicators
+    if (/\b(el|la|es|son|y|de|en|un|una|que|con|por)\b/.test(text)) {
+      return 'es';
+    }
+    
+    // French indicators
+    if (/\b(le|la|les|est|sont|et|de|dans|un|une|que|avec|pour)\b/.test(text)) {
+      return 'fr';
+    }
+    
+    // German indicators
+    if (/\b(der|die|das|ist|sind|und|von|in|ein|eine|dass|mit|für)\b/.test(text)) {
+      return 'de';
+    }
+    
+    // Portuguese indicators  
+    if (/\b(o|a|os|as|é|são|e|de|em|um|uma|que|com|para)\b/.test(text)) {
+      return 'pt';
+    }
+    
+    // Japanese indicators (basic detection)
+    if (/[\u3040-\u309f\u30a0-\u30ff\u4e00-\u9faf]/.test(text)) {
+      return 'ja';
+    }
+    
+    // Arabic indicators
+    if (/[\u0600-\u06ff]/.test(text)) {
+      return 'ar';
+    }
+    
+    return null; // Needs OpenAI detection
+  }
+
+  private async detectLanguagesBatch(contents: string[]): Promise<string[]> {
+    try {
+      // Combine multiple contents into one request to save costs
+      const combinedText = contents.join('\n---SEPARATOR---\n');
+      const prompt = `Detect the language of each text segment separated by "---SEPARATOR---". Return only language codes separated by commas (e.g., "en,es,fr"). Text segments:\n\n${combinedText}`;
+      
+      const result = await openaiService.detectLanguage(prompt);
+      const languages = result.split(',').map(lang => lang.trim());
+      
+      // Ensure we have a language for each content
+      return contents.map((_, index) => languages[index] || 'en');
+    } catch (error) {
+      console.warn('OpenAI batch language detection failed:', error);
+      return contents.map(() => 'en');
+    }
+  }
+
+  private sleep(ms: number): Promise<void> {
+    return new Promise(resolve => setTimeout(resolve, ms));
+  }
+
+  // Method to get extractor statistics
+  getStats(): {
+    circuitBreakerState: string;
+    pendingBatchItems: number;
+  } {
+    return {
+      circuitBreakerState: this.circuitBreaker.getState(),
+      pendingBatchItems: this.languageDetectionBatch.length
+    };
+  }
+}
+
+// Singleton instance for reuse
+let twitterExtractorInstance: TwitterExtractor | null = null;
+
+export const getTwitterExtractor = (): TwitterExtractor => {
+  if (!twitterExtractorInstance) {
+    twitterExtractorInstance = new TwitterExtractor();
+  }
+  return twitterExtractorInstance;
+};
