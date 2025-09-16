@@ -13,6 +13,13 @@ export class VectorDbService {
   }
 
   async embedCommentsForSession(sessionId: string): Promise<void> {
+    // COST OPTIMIZATION: Embeddings are disabled to reduce OpenAI API costs
+    // The semantic search functionality will be disabled, but basic text search can still work
+    console.log(`[COST OPTIMIZATION] Skipping embedding generation for session ${sessionId} to reduce OpenAI costs`);
+    console.log(`Embeddings are disabled. Vector search functionality will not be available.`);
+    
+    // If embeddings need to be re-enabled in the future, uncomment the code below:
+    /*
     const comments = await storage.getCommentsBySession(sessionId);
     const commentsWithoutEmbeddings = comments.filter(c => !c.embedding);
 
@@ -32,33 +39,45 @@ export class VectorDbService {
         await new Promise(resolve => setTimeout(resolve, 1000));
       }
     }
+    */
   }
 
   async answerQuestion(sessionId: string, question: string): Promise<{ answer: string; sources: any[] }> {
     try {
-      // Create embedding for the question
-      const questionEmbedding = await openaiService.createEmbedding(question);
+      console.log(`[COST OPTIMIZATION] Vector search disabled - using simple text-based fallback for question: "${question}"`);
       
-      // Find similar comments using vector similarity
-      const similarComments = await storage.searchCommentsByVector(sessionId, questionEmbedding, 20);
+      // COST OPTIMIZATION: Skip expensive embedding generation and vector search
+      // Instead, use simple text search as a fallback
+      const allComments = await storage.getCommentsBySession(sessionId);
       
-      if (similarComments.length === 0) {
+      if (allComments.length === 0) {
         return {
-          answer: "I don't have enough relevant customer feedback data to answer this question. Please ensure the crawling process has collected sufficient comments for this research session.",
+          answer: "I don't have any customer feedback data to answer this question. Please ensure the crawling process has collected comments for this research session.",
           sources: []
         };
       }
 
-      // Prepare context from similar comments
-      const context = similarComments.map(comment => 
+      // Simple keyword-based filtering as fallback
+      const questionKeywords = question.toLowerCase().split(/\s+/).filter(word => word.length > 3);
+      const relevantComments = allComments.filter(comment => {
+        const commentText = comment.content.toLowerCase();
+        return questionKeywords.some(keyword => commentText.includes(keyword));
+      });
+
+      // If no keyword matches found, use random sample of comments
+      const commentsToUse = relevantComments.length > 0 ? relevantComments : allComments;
+      const sampleComments = commentsToUse.slice(0, 20);
+
+      // Prepare context from sample comments
+      const context = sampleComments.map(comment => 
         `Source: ${comment.sourceUrl}\nUser: ${comment.username || 'Anonymous'}\nContent: ${comment.content}`
       );
 
-      // Generate answer using OpenAI
+      // Generate answer using OpenAI (this is still needed for final answer generation)
       const answer = await openaiService.generateAnswer(question, context);
 
       // Prepare sources information
-      const sources = similarComments.slice(0, 10).map(comment => ({
+      const sources = sampleComments.slice(0, 10).map(comment => ({
         url: comment.sourceUrl,
         anchorUrl: comment.anchorUrl,
         username: comment.username,
@@ -70,7 +89,7 @@ export class VectorDbService {
       return { answer, sources };
     } catch (error) {
       console.error('Error answering question:', error);
-      throw new Error('Failed to process question with RAG system');
+      throw new Error('Failed to process question with fallback system');
     }
   }
 

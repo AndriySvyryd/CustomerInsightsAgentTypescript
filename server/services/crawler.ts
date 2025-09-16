@@ -318,13 +318,15 @@ export class CrawlerService {
         
         if (!crawlItem) {
           // No more items to process
-          await vectorDbService.embedCommentsForSession(sessionId);
+          // COST OPTIMIZATION: Embedding generation disabled to reduce OpenAI costs
+          console.log(`[COST OPTIMIZATION] Skipping embedding generation for session ${sessionId} to reduce OpenAI costs`);
+          
           await storage.updateResearchSession(sessionId, { status: 'completed' });
           
           onUpdate({
             type: 'complete',
             sessionId,
-            data: { message: 'Crawling and embedding completed' }
+            data: { message: 'Crawling completed (embeddings disabled for cost optimization)' }
           });
           hasProcessableItems = false;
           break;
