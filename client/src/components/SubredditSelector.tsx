@@ -1,11 +1,12 @@
 import { useState, useEffect } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
-import { Loader2, Search, Users, ExternalLink, CheckCircle } from "lucide-react";
+import { Loader2, Search, Users, ExternalLink, CheckCircle, Plus, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Badge } from "@/components/ui/badge";
 import { Separator } from "@/components/ui/separator";
+import { Input } from "@/components/ui/input";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 
@@ -34,6 +35,8 @@ interface SubredditSelectorProps {
 export default function SubredditSelector({ sessionId, onSelectionComplete }: SubredditSelectorProps) {
   const [selectedSubreddits, setSelectedSubreddits] = useState<string[]>([]);
   const [isDiscovering, setIsDiscovering] = useState(false);
+  const [customSubreddit, setCustomSubreddit] = useState("");
+  const [customSubreddits, setCustomSubreddits] = useState<string[]>([]);
   const { toast } = useToast();
 
   // Fetch discovered subreddits
@@ -129,6 +132,42 @@ export default function SubredditSelector({ sessionId, onSelectionComplete }: Su
       
       return newSelection;
     });
+  };
+
+  const handleAddCustomSubreddit = () => {
+    const cleanName = customSubreddit.trim().toLowerCase().replace(/^r\//, '');
+    
+    if (!cleanName) {
+      toast({
+        title: "Invalid subreddit",
+        description: "Please enter a valid subreddit name.",
+        variant: "destructive",
+      });
+      return;
+    }
+
+    if (customSubreddits.includes(cleanName) || discoveredSubreddits.some(s => s.name === cleanName)) {
+      toast({
+        title: "Subreddit already added",
+        description: "This subreddit is already in your list.",
+        variant: "destructive",
+      });
+      return;
+    }
+
+    setCustomSubreddits(prev => [...prev, cleanName]);
+    setSelectedSubreddits(prev => [...prev, cleanName]);
+    setCustomSubreddit("");
+    
+    toast({
+      title: "Subreddit added",
+      description: `r/${cleanName} has been added to your selection.`,
+    });
+  };
+
+  const handleRemoveCustomSubreddit = (subredditName: string) => {
+    setCustomSubreddits(prev => prev.filter(name => name !== subredditName));
+    setSelectedSubreddits(prev => prev.filter(name => name !== subredditName));
   };
 
   const handleSaveSelections = () => {
@@ -240,7 +279,67 @@ export default function SubredditSelector({ sessionId, onSelectionComplete }: Su
 
             <Separator />
 
-            <div className="space-y-3 max-h-96 overflow-y-auto">
+            {/* Custom Subreddit Input */}
+            <div className="space-y-3">
+              <h3 className="text-sm font-medium">Add Custom Subreddit</h3>
+              <div className="flex gap-2">
+                <div className="flex-1">
+                  <Input
+                    placeholder="Enter subreddit name (e.g., MachineLearning, programming)"
+                    value={customSubreddit}
+                    onChange={(e) => setCustomSubreddit(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleAddCustomSubreddit();
+                      }
+                    }}
+                    data-testid="input-custom-subreddit"
+                  />
+                </div>
+                <Button
+                  onClick={handleAddCustomSubreddit}
+                  disabled={!customSubreddit.trim()}
+                  size="sm"
+                  data-testid="button-add-custom"
+                >
+                  <Plus className="w-4 h-4 mr-1" />
+                  Add
+                </Button>
+              </div>
+              
+              {/* Display custom subreddits */}
+              {customSubreddits.length > 0 && (
+                <div className="space-y-2">
+                  <h4 className="text-xs font-medium text-muted-foreground">Custom Subreddits:</h4>
+                  <div className="flex flex-wrap gap-2">
+                    {customSubreddits.map((subreddit) => (
+                      <div
+                        key={subreddit}
+                        className="flex items-center gap-1 bg-primary/10 text-primary px-2 py-1 rounded-md text-sm"
+                        data-testid={`custom-subreddit-${subreddit}`}
+                      >
+                        <span>r/{subreddit}</span>
+                        <button
+                          onClick={() => handleRemoveCustomSubreddit(subreddit)}
+                          className="hover:bg-primary/20 rounded p-0.5"
+                          data-testid={`remove-custom-${subreddit}`}
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <Separator />
+
+            {discoveredSubreddits.length > 0 && (
+              <>
+                <h3 className="text-sm font-medium">Discovered Subreddits</h3>
+                <div className="space-y-3 max-h-96 overflow-y-auto">
               {discoveredSubreddits
                 .sort((a, b) => b.relevanceScore - a.relevanceScore)
                 .map((subreddit) => (
@@ -292,8 +391,10 @@ export default function SubredditSelector({ sessionId, onSelectionComplete }: Su
                     </a>
                   </div>
                 </div>
-              ))}
-            </div>
+                ))}
+                </div>
+              </>
+            )}
 
             <Separator />
 
