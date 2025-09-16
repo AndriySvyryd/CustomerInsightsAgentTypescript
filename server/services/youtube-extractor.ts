@@ -85,19 +85,24 @@ export class YoutubeExtractor {
   });
 
   async extractComments(url: string, sessionId: string): Promise<InsertComment[]> {
+    console.log(`[YouTube Extractor] Starting extraction for URL: ${url}`);
     return this.circuitBreaker.execute(async () => {
       const browserPool = getBrowserPool();
       
+      console.log(`[YouTube Extractor] Checking browser support...`);
       const browserSupported = await browserPool.isBrowserSupported();
+      console.log(`[YouTube Extractor] Browser supported: ${browserSupported}`);
+      
       if (!browserSupported) {
-        console.warn('Browser functionality unavailable, using YouTube Data API fallback');
+        console.warn('[YouTube Extractor] Browser functionality unavailable, using YouTube Data API fallback');
         return this.extractCommentsFallback(url, sessionId);
       }
       
       try {
+        console.log(`[YouTube Extractor] Attempting browser-based extraction`);
         return this.extractCommentsInternal(url, sessionId);
       } catch (error) {
-        console.warn('Browser extraction failed, falling back to YouTube Data API:', error instanceof Error ? error.message : String(error));
+        console.warn('[YouTube Extractor] Browser extraction failed, falling back to YouTube Data API:', error instanceof Error ? error.message : String(error));
         return this.extractCommentsFallback(url, sessionId);
       }
     });
@@ -773,34 +778,37 @@ export class YoutubeExtractor {
   }
 
   private async detectLanguagesBatch(contents: string[]): Promise<string[]> {
-    try {
-      // Combine multiple contents into one request to save costs
-      const combinedText = contents.join('\n---SEPARATOR---\n');
-      const prompt = `Detect the language of each text segment separated by "---SEPARATOR---". Return only language codes separated by commas (e.g., "en,es,fr"). Text segments:\n\n${combinedText}`;
-      
-      const result = await openaiService.detectLanguage(prompt);
-      const languages = result.split(',').map(lang => lang.trim());
-      
-      // Ensure we have a language for each content
-      return contents.map((_, index) => languages[index] || 'en');
-    } catch (error) {
-      console.warn('OpenAI batch language detection failed:', error);
-      return contents.map(() => 'en');
-    }
+    // Skip OpenAI entirely due to quota limits, use heuristic detection for all contents
+    console.log('[YouTube Extractor] Using batch heuristic language detection due to OpenAI quota limits');
+    return contents.map(content => this.detectLanguageHeuristic(content) || 'en');
   }
 
   private async extractCommentsFallback(url: string, sessionId: string): Promise<InsertComment[]> {
-    console.log(`Using YouTube Data API fallback for URL: ${url}`);
+    console.log(`[YouTube Extractor] Using YouTube Data API fallback for URL: ${url}`);
     
     try {
+      // Check if this is a search results URL or a specific video URL
       const videoId = this.extractVideoId(url);
-      if (!videoId) {
-        throw new Error('Could not extract video ID from URL');
-      }
+      console.log(`[YouTube Extractor] Extracted video ID: ${videoId}`);
       
-      return await this.extractCommentsViaAPI(videoId, sessionId, url);
+      if (videoId) {
+        // Direct video URL - extract comments directly
+        console.log(`[YouTube Extractor] Attempting to extract comments via YouTube API for video: ${videoId}`);
+        const comments = await this.extractCommentsViaAPI(videoId, sessionId, url);
+        console.log(`[YouTube Extractor] Successfully extracted ${comments.length} comments via API`);
+        if (comments.length > 0) {
+          console.log(`[YouTube Extractor] Sample comment: ${comments[0].content.slice(0, 100)}...`);
+        }
+        return comments;
+      } else if (url.includes('/results?search_query=')) {
+        // Search results URL - first find videos, then extract comments
+        console.log(`[YouTube Extractor] Processing search results URL`);
+        return await this.extractCommentsFromSearch(url, sessionId);
+      } else {
+        throw new Error('Could not extract video ID from URL and URL is not a search query');
+      }
     } catch (error) {
-      console.warn('YouTube API extraction failed:', error instanceof Error ? error.message : String(error));
+      console.error('[YouTube Extractor] YouTube API extraction failed:', error instanceof Error ? error.message : String(error));
       
       // Create a fallback comment explaining the limitation
       const fallbackComment: InsertComment = {
@@ -819,7 +827,88 @@ export class YoutubeExtractor {
         }
       };
       
+      console.log(`[YouTube Extractor] Returning fallback placeholder comment`);
       return [fallbackComment];
+    }
+  }
+
+  private async extractCommentsFromSearch(searchUrl: string, sessionId: string): Promise<InsertComment[]> {
+    const apiKey = process.env.YOUTUBE_API_KEY;
+    if (!apiKey) {
+      throw new Error('YouTube API key not configured');
+    }
+
+    // Extract search query from URL
+    const urlParams = new URL(searchUrl);
+    const searchQuery = urlParams.searchParams.get('search_query');
+    if (!searchQuery) {
+      throw new Error('Could not extract search query from URL');
+    }
+
+    console.log(`Searching YouTube for videos related to: ${searchQuery}`);
+
+    try {
+      // First, search for videos using YouTube Search API
+      const searchApiUrl = `https://www.googleapis.com/youtube/v3/search?key=${apiKey}&part=snippet&q=${encodeURIComponent(searchQuery)}&type=video&maxResults=5&order=relevance`;
+      
+      const searchResponse = await fetch(searchApiUrl);
+      if (!searchResponse.ok) {
+        throw new Error(`YouTube Search API error: ${searchResponse.status}`);
+      }
+
+      const searchData: any = await searchResponse.json();
+      
+      if (!searchData.items || searchData.items.length === 0) {
+        throw new Error('No videos found for search query');
+      }
+
+      console.log(`Found ${searchData.items.length} videos for search query: ${searchQuery}`);
+
+      // Extract comments from the first few videos
+      const allComments: InsertComment[] = [];
+      const maxVideos = Math.min(3, searchData.items.length); // Limit to 3 videos to avoid excessive API usage
+
+      for (let i = 0; i < maxVideos; i++) {
+        const video = searchData.items[i];
+        const videoId = video.id.videoId;
+        const videoTitle = video.snippet.title;
+        const videoUrl = `https://www.youtube.com/watch?v=${videoId}`;
+        
+        console.log(`Extracting comments from video: ${videoTitle} (${videoId})`);
+
+        try {
+          const videoComments = await this.extractCommentsViaAPI(videoId, sessionId, videoUrl);
+          // Add video title metadata to all comments
+          const enrichedComments = videoComments.map(comment => ({
+            ...comment,
+            metadata: {
+              ...comment.metadata,
+              videoTitle: videoTitle,
+              sourceType: 'youtube_api'
+            }
+          }));
+          allComments.push(...enrichedComments);
+          
+          // Add delay between video comment extractions
+          if (i < maxVideos - 1) {
+            await this.sleep(2000);
+          }
+        } catch (videoError) {
+          console.warn(`Failed to extract comments from video ${videoId}:`, videoError instanceof Error ? videoError.message : String(videoError));
+          // Continue with next video instead of failing completely
+        }
+      }
+
+      if (allComments.length === 0) {
+        throw new Error('No comments could be extracted from any videos');
+      }
+
+      console.log(`Successfully extracted ${allComments.length} total comments from ${maxVideos} videos`);
+      return allComments;
+
+    } catch (error) {
+      console.error('Error in YouTube search and comment extraction:', error);
+      throw error;
     }
   }
 
@@ -877,13 +966,9 @@ export class YoutubeExtractor {
         for (const item of data.items) {
           const snippet = item.snippet.topLevelComment.snippet;
           
-          let languageCode = 'en';
-          try {
-            languageCode = await openaiService.detectLanguage(snippet.textDisplay);
-          } catch (error) {
-            // Use heuristic fallback if OpenAI fails
-            languageCode = this.detectLanguageHeuristic(snippet.textDisplay) || 'en';
-          }
+          // Skip OpenAI language detection entirely and use heuristic method due to quota limits
+          const languageCode = this.detectLanguageHeuristic(snippet.textDisplay) || 'en';
+          console.log(`[YouTube Extractor] Using heuristic language detection: ${languageCode} for comment: ${snippet.textDisplay.slice(0, 50)}...`);
 
           comments.push({
             sessionId,
