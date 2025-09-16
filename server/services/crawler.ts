@@ -406,6 +406,9 @@ export class CrawlerService {
       });
 
       if (!response.ok) {
+        if (website === 'reddit' && response.status === 403) {
+          throw new Error(`Reddit API access denied (HTTP 403). This may be due to rate limiting or authentication requirements. The app will continue with other data sources.`);
+        }
         throw new Error(`HTTP ${response.status}`);
       }
 

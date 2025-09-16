@@ -118,7 +118,11 @@ export class SubredditDiscoveryService {
 
         return subreddits;
       } else {
-        console.warn(`Reddit API returned ${response.status} for keyword "${keyword}", using fallback`);
+        if (response.status === 403) {
+          console.warn(`Reddit API access denied (HTTP 403) for keyword "${keyword}". This may be due to rate limiting or authentication requirements. Using fallback subreddits.`);
+        } else {
+          console.warn(`Reddit API returned ${response.status} for keyword "${keyword}", using fallback`);
+        }
         return this.getFallbackSubredditsByKeyword(keyword);
       }
     } catch (error) {
