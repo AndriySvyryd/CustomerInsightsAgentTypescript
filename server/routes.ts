@@ -185,8 +185,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // Clear existing discovered subreddits for this session
       await storage.clearDiscoveredSubreddits(req.params.id);
 
+      // Use query parameter if provided, otherwise fall back to session product
+      const searchQuery = req.query.query as string || session.product;
+
       // Discover new subreddits
-      const discoveredSubreddits = await subredditDiscoveryService.discoverSubreddits(session.product, req.params.id);
+      const discoveredSubreddits = await subredditDiscoveryService.discoverSubreddits(searchQuery, req.params.id);
       
       // Save discovered subreddits to database
       const insertData = discoveredSubreddits.map(sr => ({

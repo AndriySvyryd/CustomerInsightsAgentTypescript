@@ -37,6 +37,7 @@ export default function SubredditSelector({ sessionId, onSelectionComplete }: Su
   const [isDiscovering, setIsDiscovering] = useState(false);
   const [customSubreddit, setCustomSubreddit] = useState("");
   const [customSubreddits, setCustomSubreddits] = useState<string[]>([]);
+  const [searchQuery, setSearchQuery] = useState("");
   const { toast } = useToast();
 
   // Fetch discovered subreddits
@@ -71,7 +72,8 @@ export default function SubredditSelector({ sessionId, onSelectionComplete }: Su
   // Discover subreddits mutation
   const discoverMutation = useMutation({
     mutationFn: async () => {
-      const response = await apiRequest('GET', `/api/sessions/${sessionId}/discover-subreddits`);
+      const queryParams = searchQuery.trim() ? `?query=${encodeURIComponent(searchQuery.trim())}` : '';
+      const response = await apiRequest('GET', `/api/sessions/${sessionId}/discover-subreddits${queryParams}`);
       return response.json();
     },
     onSuccess: (data: DiscoveredSubreddit[]) => {
@@ -227,29 +229,43 @@ export default function SubredditSelector({ sessionId, onSelectionComplete }: Su
       </CardHeader>
       <CardContent className="space-y-4">
         {discoveredSubreddits.length === 0 ? (
-          <div className="text-center py-8">
+          <div className="text-center py-8 space-y-4">
             <Search className="w-12 h-12 text-muted-foreground mx-auto mb-4" />
             <h3 className="text-lg font-medium mb-2">No subreddits discovered yet</h3>
             <p className="text-muted-foreground mb-4">
-              Click below to discover relevant subreddits based on your product.
+              Enter search terms to discover relevant subreddits for your research.
             </p>
-            <Button 
-              onClick={handleDiscover}
-              disabled={isDiscovering || discoverMutation.isPending}
-              data-testid="button-discover-subreddits"
-            >
-              {isDiscovering || discoverMutation.isPending ? (
-                <>
-                  <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                  Discovering...
-                </>
-              ) : (
-                <>
-                  <Search className="w-4 h-4 mr-2" />
-                  Discover Subreddits
-                </>
-              )}
-            </Button>
+            <div className="max-w-md mx-auto space-y-3">
+              <Input
+                placeholder="Enter search query (e.g., machine learning, javascript, gaming)"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleDiscover();
+                  }
+                }}
+                data-testid="input-search-query"
+              />
+              <Button 
+                onClick={handleDiscover}
+                disabled={isDiscovering || discoverMutation.isPending || !searchQuery.trim()}
+                data-testid="button-discover-subreddits"
+              >
+                {isDiscovering || discoverMutation.isPending ? (
+                  <>
+                    <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+                    Discovering...
+                  </>
+                ) : (
+                  <>
+                    <Search className="w-4 h-4 mr-2" />
+                    Discover Subreddits
+                  </>
+                )}
+              </Button>
+            </div>
           </div>
         ) : (
           <>
