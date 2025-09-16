@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { RotateCw, Database, Clock, TrendingUp, AlertCircle, CheckCircle, Activity } from "lucide-react";
+import { RotateCw, Database, Clock, TrendingUp, AlertCircle, CheckCircle, Activity, Users } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import { useWebSocket } from "@/hooks/useWebSocket";
@@ -34,6 +34,13 @@ interface WebsiteStats {
   count: number;
 }
 
+interface SelectedSubreddit {
+  id: string;
+  sessionId: string;
+  subredditName: string;
+  createdAt: string;
+}
+
 export default function CrawlingProgress({ sessionId }: CrawlingProgressProps) {
   const [sourceProgress, setSourceProgress] = useState<SourceProgress[]>([]);
   const [startTime, setStartTime] = useState<Date | null>(null);
@@ -52,6 +59,11 @@ export default function CrawlingProgress({ sessionId }: CrawlingProgressProps) {
   const { data: websiteStats } = useQuery<WebsiteStats[]>({
     queryKey: ['/api/sessions', sessionId, 'website-stats'],
     refetchInterval: 30000, // Less frequent updates since this changes less often
+  });
+
+  const { data: selectedSubreddits } = useQuery<SelectedSubreddit[]>({
+    queryKey: ['/api/sessions', sessionId, 'selected-subreddits'],
+    refetchInterval: 60000, // Even less frequent since subreddits don't change during crawling
   });
 
   const { lastMessage } = useWebSocket(`/ws?sessionId=${sessionId}`);
@@ -406,6 +418,51 @@ export default function CrawlingProgress({ sessionId }: CrawlingProgressProps) {
           </Card>
         )}
 
+        {/* Selected Subreddits */}
+        {selectedSubreddits && selectedSubreddits.length > 0 && (
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center gap-x-2">
+                <Users className="w-4 h-4 text-chart-1" />
+                Selected Subreddits
+                <span className="text-sm font-normal text-muted-foreground">({selectedSubreddits.length})</span>
+              </CardTitle>
+            </CardHeader>
+            <CardContent>
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                {selectedSubreddits.map((subreddit) => {
+                  const redditSource = sourceProgress.find(s => s.website === 'reddit');
+                  const isRedditActive = redditSource?.isActive || false;
+                  
+                  return (
+                    <div 
+                      key={subreddit.id}
+                      className="flex items-center justify-between p-3 bg-muted/30 rounded-lg border"
+                      data-testid={`subreddit-${subreddit.subredditName}`}
+                    >
+                      <div className="flex items-center gap-x-2">
+                        <div className="w-2 h-2 bg-chart-1 rounded-full"></div>
+                        <span className="text-sm font-medium text-foreground">
+                          r/{subreddit.subredditName}
+                        </span>
+                        {isRedditActive && (
+                          <div className="w-1.5 h-1.5 bg-chart-2 rounded-full animate-pulse"></div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+              
+              {selectedSubreddits.length > 6 && (
+                <div className="mt-3 text-xs text-muted-foreground text-center">
+                  Showing all {selectedSubreddits.length} selected subreddits
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        )}
+
         {/* Live Activity Status */}
         {(isActive || currentlyProcessing) && (
           <Card>
@@ -473,7 +530,9 @@ export default function CrawlingProgress({ sessionId }: CrawlingProgressProps) {
                     {getSourceName(source.website)}
                   </span>
                   <div className="text-xs text-muted-foreground">
-                    {source.website === 'reddit' && 'r/iphone, r/apple, r/photography'}
+                    {source.website === 'reddit' && selectedSubreddits && selectedSubreddits.length > 0 
+                      ? selectedSubreddits.slice(0, 3).map(sr => `r/${sr.subredditName}`).join(', ') + (selectedSubreddits.length > 3 ? ` +${selectedSubreddits.length - 3} more` : '')
+                      : source.website === 'reddit' && 'No subreddits selected'}
                     {source.website === 'twitter' && '@mentions, #hashtags'}
                     {source.website === 'youtube' && 'Tech review channels'}
                     {source.website === 'stackoverflow' && 'Q&A discussions'}
