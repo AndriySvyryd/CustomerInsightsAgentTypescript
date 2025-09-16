@@ -99,20 +99,22 @@ export default function ResearchSetup({ onSessionCreated, onCancel }: ResearchSe
 
   const startCrawlingMutation = useMutation({
     mutationFn: async () => {
-      // The session is already created, just notify the parent to start showing it
-      return { id: tempSessionId };
+      // Call the backend to actually start the crawling process
+      const response = await apiRequest('POST', `/api/sessions/${tempSessionId}/start-crawling`, {});
+      return { id: tempSessionId, response: await response.json() };
     },
-    onSuccess: (session) => {
+    onSuccess: (result) => {
       toast({
         title: "Starting research",
         description: "Crawling will begin automatically with selected subreddits.",
       });
-      onSessionCreated(session.id);
+      onSessionCreated(result.id);
     },
-    onError: () => {
+    onError: (error) => {
+      console.error('Failed to start crawling:', error);
       toast({
         title: "Error", 
-        description: "Failed to start research",
+        description: "Failed to start research. Please try again.",
         variant: "destructive",
       });
     },

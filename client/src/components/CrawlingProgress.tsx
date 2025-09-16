@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { RotateCw, Database, Clock, TrendingUp, AlertCircle, CheckCircle, Activity, Users } from "lucide-react";
+import { RotateCw, Database, Clock, TrendingUp, AlertCircle, CheckCircle, Activity, Users, Globe, ExternalLink } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import { useWebSocket } from "@/hooks/useWebSocket";
@@ -27,6 +27,7 @@ interface SourceProgress {
   website: string;
   comments: number;
   isActive: boolean;
+  currentUrl?: string;
 }
 
 interface WebsiteStats {
@@ -41,13 +42,40 @@ interface SelectedSubreddit {
   createdAt: string;
 }
 
+// Utility function to truncate URLs for display
+const truncateUrl = (url: string, maxLength = 60): string => {
+  if (!url || url.length <= maxLength) return url;
+  
+  try {
+    const urlObj = new URL(url);
+    const domain = urlObj.hostname;
+    const path = urlObj.pathname + urlObj.search;
+    
+    // Show domain + truncated path
+    if (domain.length + path.length <= maxLength) {
+      return domain + path;
+    }
+    
+    // Show domain + ellipsis + end of path
+    const availablePathLength = maxLength - domain.length - 3; // 3 for "..."
+    if (availablePathLength > 10) {
+      return domain + '...' + path.slice(-availablePathLength);
+    }
+    
+    // Just show domain if path is too long
+    return domain.length <= maxLength ? domain : domain.slice(0, maxLength - 3) + '...';
+  } catch {
+    // Fallback for invalid URLs
+    return url.length <= maxLength ? url : url.slice(0, maxLength - 3) + '...';
+  }
+};
+
 export default function CrawlingProgress({ sessionId }: CrawlingProgressProps) {
   const [sourceProgress, setSourceProgress] = useState<SourceProgress[]>([]);
   const [startTime, setStartTime] = useState<Date | null>(null);
   const [duration, setDuration] = useState(0);
   const [progressHistory, setProgressHistory] = useState<Array<{time: string, comments: number, pages: number, timestamp?: number}>>([]);
   const [crawlingRate, setCrawlingRate] = useState(0);
-  const [currentlyProcessing, setCurrentlyProcessing] = useState<string>('');
   const [successfulUrls, setSuccessfulUrls] = useState<string[]>([]);
   const [failedUrls, setFailedUrls] = useState<string[]>([]);
 
@@ -78,17 +106,18 @@ export default function CrawlingProgress({ sessionId }: CrawlingProgressProps) {
           website,
           comments: stat?.count || 0,
           isActive: false,
+          currentUrl: undefined,
         };
       });
       setSourceProgress(initialProgress);
     } else {
       // Fallback to default state if no data yet
       setSourceProgress([
-        { website: 'reddit', comments: 0, isActive: false },
-        { website: 'twitter', comments: 0, isActive: false },
-        { website: 'youtube', comments: 0, isActive: false },
-        { website: 'stackoverflow', comments: 0, isActive: false },
-        { website: 'custom', comments: 0, isActive: false },
+        { website: 'reddit', comments: 0, isActive: false, currentUrl: undefined },
+        { website: 'twitter', comments: 0, isActive: false, currentUrl: undefined },
+        { website: 'youtube', comments: 0, isActive: false, currentUrl: undefined },
+        { website: 'stackoverflow', comments: 0, isActive: false, currentUrl: undefined },
+        { website: 'custom', comments: 0, isActive: false, currentUrl: undefined },
       ]);
     }
   }, [websiteStats]);
@@ -131,22 +160,18 @@ export default function CrawlingProgress({ sessionId }: CrawlingProgressProps) {
       const message = JSON.parse(lastMessage.data);
       
       if (message.type === 'progress') {
-        // Update currently processing URL
-        if (message.data.currentUrl) {
-          setCurrentlyProcessing(message.data.currentUrl);
-        }
-        
         // Track successful/failed URLs
         if (message.data.completedUrl) {
           setSuccessfulUrls(prev => [...prev.slice(-9), message.data.completedUrl]);
         }
         
-        // Update source progress (mark active source)
+        // Update source progress with current URL and active state
         if (message.data.website) {
           setSourceProgress(prev => 
             prev.map(source => ({
               ...source,
-              isActive: source.website === message.data.website
+              isActive: source.website === message.data.website,
+              currentUrl: source.website === message.data.website ? message.data.currentUrl : source.currentUrl
             }))
           );
         }
@@ -210,9 +235,8 @@ export default function CrawlingProgress({ sessionId }: CrawlingProgressProps) {
       
       if (message.type === 'complete') {
         setSourceProgress(prev => 
-          prev.map(source => ({ ...source, isActive: false }))
+          prev.map(source => ({ ...source, isActive: false, currentUrl: undefined }))
         );
-        setCurrentlyProcessing('');
       }
     }
   }, [lastMessage, refetch, startTime]);
@@ -463,53 +487,87 @@ export default function CrawlingProgress({ sessionId }: CrawlingProgressProps) {
           </Card>
         )}
 
-        {/* Live Activity Status */}
-        {(isActive || currentlyProcessing) && (
+        {/* Live Crawling Status per Website */}
+        {sourceProgress.some(s => s.isActive || s.currentUrl) && (
           <Card>
             <CardHeader>
               <CardTitle className="flex items-center gap-x-2">
                 <Activity className="w-4 h-4 animate-pulse text-chart-2" />
-                Live Activity
+                Live Crawling Activity
               </CardTitle>
             </CardHeader>
             <CardContent className="space-y-3">
-              {currentlyProcessing && (
-                <div className="flex items-center gap-x-2 p-2 bg-primary/5 rounded-md">
-                  <div className="w-2 h-2 bg-primary rounded-full animate-pulse"></div>
-                  <span className="text-sm text-muted-foreground">Currently processing:</span>
-                  <span className="text-sm font-mono text-foreground truncate">{currentlyProcessing}</span>
-                </div>
-              )}
-              
-              {successfulUrls.length > 0 && (
-                <div>
-                  <h4 className="text-sm font-medium mb-2 flex items-center gap-x-2">
-                    <CheckCircle className="w-3 h-3 text-chart-2" />
-                    Recently Completed
-                  </h4>
-                  <div className="space-y-1">
-                    {successfulUrls.slice(-3).map((url, index) => (
-                      <div key={index} className="text-xs text-muted-foreground font-mono truncate">
-                        ✓ {url}
+              {sourceProgress
+                .filter(source => source.isActive || source.currentUrl)
+                .map((source) => (
+                  <div 
+                    key={source.website}
+                    className="flex items-center gap-x-3 p-3 bg-muted/30 rounded-lg border"
+                    data-testid={`current-url-${source.website}`}
+                  >
+                    <div className="flex items-center gap-x-2 min-w-0 flex-1">
+                      <div className="flex items-center gap-x-2">
+                        <i className={`${getSourceIcon(source.website)} text-sm`} />
+                        <span className="text-sm font-medium text-foreground">
+                          {getSourceName(source.website)}
+                        </span>
+                        {source.isActive && (
+                          <div className="w-2 h-2 bg-chart-2 rounded-full animate-pulse"></div>
+                        )}
                       </div>
-                    ))}
+                      
+                      {source.currentUrl && (
+                        <div className="flex items-center gap-x-2 min-w-0 flex-1">
+                          <ExternalLink className="w-3 h-3 text-muted-foreground flex-shrink-0" />
+                          <span 
+                            className="text-xs font-mono text-muted-foreground truncate" 
+                            title={source.currentUrl}
+                          >
+                            {truncateUrl(source.currentUrl, 50)}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                    
+                    <div className="text-xs text-muted-foreground">
+                      {source.comments} comments
+                    </div>
                   </div>
-                </div>
-              )}
+                ))}
               
-              {failedUrls.length > 0 && (
-                <div>
-                  <h4 className="text-sm font-medium mb-2 flex items-center gap-x-2">
-                    <AlertCircle className="w-3 h-3 text-destructive" />
-                    Recent Failures
-                  </h4>
-                  <div className="space-y-1">
-                    {failedUrls.slice(-2).map((url, index) => (
-                      <div key={index} className="text-xs text-destructive font-mono truncate">
-                        ✗ {url}
+              {(successfulUrls.length > 0 || failedUrls.length > 0) && (
+                <div className="border-t pt-3 space-y-3">
+                  {successfulUrls.length > 0 && (
+                    <div>
+                      <h4 className="text-sm font-medium mb-2 flex items-center gap-x-2">
+                        <CheckCircle className="w-3 h-3 text-chart-2" />
+                        Recently Completed
+                      </h4>
+                      <div className="space-y-1">
+                        {successfulUrls.slice(-3).map((url, index) => (
+                          <div key={index} className="text-xs text-muted-foreground font-mono truncate">
+                            ✓ {truncateUrl(url, 60)}
+                          </div>
+                        ))}
                       </div>
-                    ))}
-                  </div>
+                    </div>
+                  )}
+                  
+                  {failedUrls.length > 0 && (
+                    <div>
+                      <h4 className="text-sm font-medium mb-2 flex items-center gap-x-2">
+                        <AlertCircle className="w-3 h-3 text-destructive" />
+                        Recent Failures
+                      </h4>
+                      <div className="space-y-1">
+                        {failedUrls.slice(-2).map((url, index) => (
+                          <div key={index} className="text-xs text-destructive font-mono truncate">
+                            ✗ {truncateUrl(url, 60)}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
             </CardContent>
