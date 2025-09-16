@@ -52,6 +52,11 @@ export const crawlQueue = pgTable("crawl_queue", {
   processed: boolean("processed").notNull().default(false),
   failed: boolean("failed").notNull().default(false),
   retryCount: integer("retry_count").notNull().default(0),
+  nextRetryAt: timestamp("next_retry_at"),
+  lastErrorAt: timestamp("last_error_at"),
+  lastErrorCode: integer("last_error_code"),
+  lastErrorMessage: text("last_error_message"),
+  lastErrorType: text("last_error_type"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
 });
 
@@ -74,6 +79,19 @@ export const selectedSubreddits = pgTable("selected_subreddits", {
   createdAt: timestamp("created_at").notNull().defaultNow(),
 });
 
+export const crawlCooldownStateEnum = pgEnum('crawl_cooldown_state', ['idle', 'cooldown', 'blocked']);
+
+export const crawlCooldowns = pgTable("crawl_cooldowns", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  sessionId: varchar("session_id").notNull().references(() => researchSessions.id, { onDelete: 'cascade' }),
+  website: websiteEnum("website").notNull(),
+  state: crawlCooldownStateEnum("state").notNull().default('idle'),
+  nextRetryAt: timestamp("next_retry_at"),
+  retryCount: integer("retry_count").notNull().default(0),
+  lastErrorType: text("last_error_type"),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+});
+
 // Relations
 export const researchSessionsRelations = relations(researchSessions, ({ many }) => ({
   comments: many(comments),
@@ -81,6 +99,7 @@ export const researchSessionsRelations = relations(researchSessions, ({ many }) 
   crawlQueue: many(crawlQueue),
   discoveredSubreddits: many(discoveredSubreddits),
   selectedSubreddits: many(selectedSubreddits),
+  crawlCooldowns: many(crawlCooldowns),
 }));
 
 export const commentsRelations = relations(comments, ({ one }) => ({
@@ -118,6 +137,13 @@ export const selectedSubredditsRelations = relations(selectedSubreddits, ({ one 
   }),
 }));
 
+export const crawlCooldownsRelations = relations(crawlCooldowns, ({ one }) => ({
+  session: one(researchSessions, {
+    fields: [crawlCooldowns.sessionId],
+    references: [researchSessions.id],
+  }),
+}));
+
 // Insert schemas
 export const insertResearchSessionSchema = createInsertSchema(researchSessions).omit({
   id: true,
@@ -143,6 +169,11 @@ export const insertCrawlQueueSchema = createInsertSchema(crawlQueue).omit({
   processed: true,
   failed: true,
   retryCount: true,
+  nextRetryAt: true,
+  lastErrorAt: true,
+  lastErrorCode: true,
+  lastErrorMessage: true,
+  lastErrorType: true,
   createdAt: true,
 });
 
@@ -156,6 +187,11 @@ export const insertSelectedSubredditSchema = createInsertSchema(selectedSubreddi
   createdAt: true,
 });
 
+export const insertCrawlCooldownSchema = createInsertSchema(crawlCooldowns).omit({
+  id: true,
+  updatedAt: true,
+});
+
 // Types
 export type InsertResearchSession = z.infer<typeof insertResearchSessionSchema>;
 export type InsertComment = z.infer<typeof insertCommentSchema>;
@@ -163,6 +199,7 @@ export type InsertQuestion = z.infer<typeof insertQuestionSchema>;
 export type InsertCrawlQueue = z.infer<typeof insertCrawlQueueSchema>;
 export type InsertDiscoveredSubreddit = z.infer<typeof insertDiscoveredSubredditSchema>;
 export type InsertSelectedSubreddit = z.infer<typeof insertSelectedSubredditSchema>;
+export type InsertCrawlCooldown = z.infer<typeof insertCrawlCooldownSchema>;
 
 export type ResearchSession = typeof researchSessions.$inferSelect;
 export type Comment = typeof comments.$inferSelect;
@@ -170,3 +207,4 @@ export type Question = typeof questions.$inferSelect;
 export type CrawlQueue = typeof crawlQueue.$inferSelect;
 export type DiscoveredSubreddit = typeof discoveredSubreddits.$inferSelect;
 export type SelectedSubreddit = typeof selectedSubreddits.$inferSelect;
+export type CrawlCooldown = typeof crawlCooldowns.$inferSelect;

@@ -3,18 +3,21 @@ import {
   comments, 
   questions, 
   crawlQueue,
+  crawlCooldowns,
   discoveredSubreddits,
   selectedSubreddits,
   type ResearchSession, 
   type Comment, 
   type Question,
   type CrawlQueue,
+  type CrawlCooldown,
   type DiscoveredSubreddit,
   type SelectedSubreddit,
   type InsertResearchSession, 
   type InsertComment, 
   type InsertQuestion,
   type InsertCrawlQueue,
+  type InsertCrawlCooldown,
   type InsertDiscoveredSubreddit,
   type InsertSelectedSubreddit
 } from "@shared/schema";
@@ -46,7 +49,14 @@ export interface IStorage {
   getNextCrawlItem(sessionId: string): Promise<CrawlQueue | undefined>;
   markCrawlItemProcessed(id: string): Promise<void>;
   markCrawlItemFailed(id: string): Promise<void>;
+  updateCrawlItemRetry(id: string, nextRetryAt: Date, errorCode: number, errorMessage: string, errorType: string): Promise<void>;
   getCrawlStats(sessionId: string): Promise<{ total: number; processed: number; failed: number }>;
+  
+  // Crawl Cooldowns
+  upsertCrawlCooldown(sessionId: string, website: string, state: string, nextRetryAt?: Date, errorType?: string): Promise<CrawlCooldown>;
+  getCrawlCooldown(sessionId: string, website: string): Promise<CrawlCooldown | undefined>;
+  getAllCrawlCooldowns(sessionId: string): Promise<CrawlCooldown[]>;
+  clearCrawlCooldown(sessionId: string, website: string): Promise<void>;
 
   // Analytics
   getSessionStats(sessionId: string): Promise<{
@@ -167,16 +177,31 @@ export class DatabaseStorage implements IStorage {
   }
 
   async getNextCrawlItem(sessionId: string): Promise<CrawlQueue | undefined> {
+    const now = new Date();
+    
+    // Get items that are ready to be processed
     const [item] = await db
-      .select()
+      .select({
+        crawlQueue: crawlQueue,
+        cooldown: crawlCooldowns
+      })
       .from(crawlQueue)
+      .leftJoin(crawlCooldowns, and(
+        eq(crawlCooldowns.sessionId, crawlQueue.sessionId),
+        sql`${crawlCooldowns.website} = ${crawlQueue.website}`
+      ))
       .where(and(
         eq(crawlQueue.sessionId, sessionId),
         eq(crawlQueue.processed, false),
-        eq(crawlQueue.failed, false)
+        eq(crawlQueue.failed, false),
+        // Check if item is ready for retry (nextRetryAt is null or <= now)
+        sql`(${crawlQueue.nextRetryAt} IS NULL OR ${crawlQueue.nextRetryAt} <= ${now})`,
+        // Check if website is not in cooldown or cooldown has expired
+        sql`(${crawlCooldowns.state} IS NULL OR ${crawlCooldowns.state} = 'idle' OR (${crawlCooldowns.nextRetryAt} IS NOT NULL AND ${crawlCooldowns.nextRetryAt} <= ${now}))`
       ))
       .limit(1);
-    return item || undefined;
+    
+    return item?.crawlQueue || undefined;
   }
 
   async markCrawlItemProcessed(id: string): Promise<void> {
@@ -193,6 +218,21 @@ export class DatabaseStorage implements IStorage {
       .where(eq(crawlQueue.id, id));
   }
 
+  async updateCrawlItemRetry(id: string, nextRetryAt: Date, errorCode: number, errorMessage: string, errorType: string): Promise<void> {
+    await db
+      .update(crawlQueue)
+      .set({
+        failed: false, // Reset failed flag for retry
+        nextRetryAt,
+        lastErrorAt: new Date(),
+        lastErrorCode: errorCode,
+        lastErrorMessage: errorMessage,
+        lastErrorType: errorType,
+        retryCount: sql`${crawlQueue.retryCount} + 1`
+      })
+      .where(eq(crawlQueue.id, id));
+  }
+
   async getCrawlStats(sessionId: string): Promise<{ total: number; processed: number; failed: number }> {
     const [stats] = await db
       .select({
@@ -204,6 +244,79 @@ export class DatabaseStorage implements IStorage {
       .where(eq(crawlQueue.sessionId, sessionId));
     
     return stats || { total: 0, processed: 0, failed: 0 };
+  }
+
+  // Crawl Cooldowns
+  async upsertCrawlCooldown(sessionId: string, website: string, state: string, nextRetryAt?: Date, errorType?: string): Promise<CrawlCooldown> {
+    // Try to update first
+    const [existing] = await db
+      .select()
+      .from(crawlCooldowns)
+      .where(and(
+        eq(crawlCooldowns.sessionId, sessionId),
+        sql`${crawlCooldowns.website} = ${website}`
+      ));
+
+    if (existing) {
+      const [updated] = await db
+        .update(crawlCooldowns)
+        .set({
+          state: state as any,
+          nextRetryAt,
+          lastErrorType: errorType,
+          retryCount: state === 'idle' ? 0 : sql`${crawlCooldowns.retryCount} + 1`,
+          updatedAt: new Date()
+        })
+        .where(eq(crawlCooldowns.id, existing.id))
+        .returning();
+      return updated;
+    } else {
+      const [created] = await db
+        .insert(crawlCooldowns)
+        .values({
+          sessionId,
+          website: website as any,
+          state: state as any,
+          nextRetryAt,
+          retryCount: state === 'idle' ? 0 : 1,
+          lastErrorType: errorType
+        })
+        .returning();
+      return created;
+    }
+  }
+
+  async getCrawlCooldown(sessionId: string, website: string): Promise<CrawlCooldown | undefined> {
+    const [cooldown] = await db
+      .select()
+      .from(crawlCooldowns)
+      .where(and(
+        eq(crawlCooldowns.sessionId, sessionId),
+        sql`${crawlCooldowns.website} = ${website}`
+      ));
+    return cooldown || undefined;
+  }
+
+  async getAllCrawlCooldowns(sessionId: string): Promise<CrawlCooldown[]> {
+    return await db
+      .select()
+      .from(crawlCooldowns)
+      .where(eq(crawlCooldowns.sessionId, sessionId));
+  }
+
+  async clearCrawlCooldown(sessionId: string, website: string): Promise<void> {
+    await db
+      .update(crawlCooldowns)
+      .set({
+        state: 'idle',
+        nextRetryAt: null,
+        lastErrorType: null,
+        updatedAt: new Date()
+      })
+      .where(and(
+        eq(crawlCooldowns.sessionId, sessionId),
+        sql`${crawlCooldowns.website} = ${website}`
+      ));
   }
 
   // Analytics
