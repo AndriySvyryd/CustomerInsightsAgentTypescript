@@ -4,6 +4,7 @@ import { vectorDbService } from "./vectordb";
 import { openaiService } from "./openai";
 import { getTwitterExtractor } from "./twitter-extractor";
 import { getYoutubeExtractor } from "./youtube-extractor";
+import { StackOverflowExtractor } from "./stackoverflow-extractor";
 import { retryManager } from "./retry-manager";
 import type { ResearchSession, InsertCrawlQueue } from "@shared/schema";
 import path from "path";
@@ -23,6 +24,7 @@ export class CrawlerService {
     pagesCrawled: number;
     lastActiveWebsite?: string;
   }>();
+  private stackoverflowExtractor = new StackOverflowExtractor();
 
   // Helper method to broadcast retry status updates
   private async broadcastRetryStatus(sessionId: string, onUpdate: (update: CrawlUpdate) => void): Promise<void> {
@@ -103,9 +105,8 @@ export class CrawlerService {
           );
           break;
         case 'stackoverflow':
-          crawlItems.push(
-            ...this.generateStackOverflowUrls(searchTerms, sessionId),
-          );
+          const stackoverflowUrls = await this.generateStackOverflowUrls(searchTerms, sessionId);
+          crawlItems.push(...stackoverflowUrls);
           break;
       }
     }
@@ -234,33 +235,52 @@ export class CrawlerService {
     ];
   }
 
-  private generateStackOverflowUrls(searchTerms: string, sessionId: string): InsertCrawlQueue[] {
-    // Extract key terms to find relevant tags and questions
-    const terms = searchTerms.toLowerCase().split(/\s+/);
-    const techTerms = terms.filter(term => term.length > 2);
-    
-    // Generate URLs for popular questions with relevant tags
-    const urls: InsertCrawlQueue[] = [];
-    
-    // Try to find questions by tags (more likely to have good content)
-    const primaryTerm = techTerms[0] || 'javascript';
-    urls.push({
-      sessionId,
-      url: `https://stackoverflow.com/questions/tagged/${primaryTerm}?sort=votes&pageSize=50`,
-      website: 'stackoverflow'
-    });
-    
-    // Also try a broader search for recent popular questions
-    if (techTerms.length > 1) {
-      const secondaryTerm = techTerms[1];
+  private async generateStackOverflowUrls(searchTerms: string, sessionId: string): Promise<InsertCrawlQueue[]> {
+    try {
+      // Get the research session to check for StackOverflow tags
+      const session = await storage.getResearchSession(sessionId);
+      let tags: string[] = [];
+      
+      // Check if session has stored StackOverflow tags
+      if (session?.metadata && typeof session.metadata === 'object' && session.metadata !== null) {
+        const metadata = session.metadata as any;
+        if (metadata.stackoverflowTags && Array.isArray(metadata.stackoverflowTags)) {
+          tags = metadata.stackoverflowTags;
+        }
+      }
+      
+      // Fallback: Extract key terms from search if no tags specified
+      if (tags.length === 0) {
+        const terms = searchTerms.toLowerCase().split(/\s+/);
+        const techTerms = terms.filter(term => term.length > 2);
+        tags = techTerms.slice(0, 3); // Use up to 3 terms as tags
+        
+        // Default fallback
+        if (tags.length === 0) {
+          tags = ['javascript'];
+        }
+      }
+      
+      // Generate URLs for API extraction - we'll create a special URL format that our extractor recognizes
+      const urls: InsertCrawlQueue[] = [];
+      
+      // Create a special API URL that our extractor will recognize
+      const tagString = tags.join(',');
       urls.push({
         sessionId,
-        url: `https://stackoverflow.com/questions/tagged/${primaryTerm}+${secondaryTerm}?sort=votes&pageSize=50`,
+        url: `stackexchange://api/tags/${tagString}`,
         website: 'stackoverflow'
       });
+      
+      return urls;
+    } catch (error) {
+      console.warn('Failed to get session metadata for StackOverflow tags, using fallback');
+      return [{
+        sessionId,
+        url: `stackexchange://api/tags/javascript`,
+        website: 'stackoverflow'
+      }];
     }
-    
-    return urls;
   }
 
   private async startWorkers(sessionId: string, onUpdate: (update: CrawlUpdate) => void): Promise<void> {
@@ -349,7 +369,76 @@ export class CrawlerService {
         }
 
         try {
-          // Perform actual web crawling
+          // Handle StackOverflow synthetic URLs specially
+          if (crawlItem.website === 'stackoverflow' && crawlItem.url.startsWith('stackexchange://api/tags/')) {
+            console.log(`[Crawler] Processing StackOverflow API extraction with tags from: ${crawlItem.url}`);
+            const tagsString = crawlItem.url.replace('stackexchange://api/tags/', '');
+            const tags = tagsString.split(',').map(tag => tag.trim()).filter(tag => tag.length > 0);
+            
+            if (tags.length > 0) {
+              console.log(`[Crawler] Starting StackOverflow extraction for tags: ${tags.join(', ')}`);
+              const extractedComments = await this.stackoverflowExtractor.extractContent(tags, sessionId, 20);
+              console.log(`[Crawler] Found ${extractedComments.length} comments from StackOverflow API with tags: ${tags.join(', ')}`);
+              
+              // Save comments to database
+              let savedComments = 0;
+              for (const comment of extractedComments) {
+                try {
+                  const savedComment = await storage.createComment(comment);
+                  savedComments++;
+                  console.log(`[Crawler] Saved StackOverflow comment: ${comment.content.substring(0, 100)}...`);
+                  
+                  // Notify about new comment
+                  onUpdate({
+                    type: 'comment',
+                    sessionId,
+                    data: savedComment
+                  });
+                } catch (error) {
+                  console.error('[Crawler] Error saving StackOverflow comment:', error);
+                }
+              }
+
+              // Mark as processed on success
+              await storage.markCrawlItemProcessed(crawlItem.id);
+              console.log(`[Crawler] Marked StackOverflow crawl item as processed`);
+              
+              console.log(`[Crawler] Extracted ${extractedComments.length} StackOverflow comments, saved ${savedComments}`);
+              
+              // Update progress
+              const progress = this.sessionProgress.get(sessionId) || { totalComments: 0, pagesCrawled: 0 };
+              progress.pagesCrawled++;
+              progress.totalComments += savedComments;
+              this.sessionProgress.set(sessionId, progress);
+
+              // Update session stats
+              await storage.updateResearchSession(sessionId, {
+                pagesCrawled: progress.pagesCrawled,
+                totalComments: progress.totalComments
+              });
+              console.log(`[Crawler] Updated session stats: ${savedComments} comments, ${progress.pagesCrawled} pages`);
+
+              onUpdate({
+                type: 'progress',
+                sessionId,
+                data: { 
+                  currentUrl: crawlItem.url,
+                  website: crawlItem.website,
+                  pagesCrawled: progress.pagesCrawled,
+                  totalComments: progress.totalComments
+                }
+              });
+              
+              consecutiveFailures = 0;
+              continue; // Skip the normal HTTP crawling
+            } else {
+              console.warn('[Crawler] No valid tags found in StackOverflow synthetic URL');
+              await storage.updateCrawlItem(crawlItem.id, { status: 'failed' });
+              continue;
+            }
+          }
+          
+          // Perform normal web crawling for other websites  
           console.log(`Crawling: ${crawlItem.url}`);
           const extractedComments = await this.crawlUrl(crawlItem.url, crawlItem.website, sessionId);
           
@@ -533,7 +622,9 @@ export class CrawlerService {
           comments.push(...await youtubeExtractor.extractComments(url, sessionId));
           break;
         case 'stackoverflow':
-          comments.push(...await this.extractStackOverflowComments(content as string, url, sessionId));
+          // Use StackExchange API-based extraction instead of HTML parsing
+          const stackoverflowComments = await this.extractStackOverflowWithAPI(url, sessionId);
+          comments.push(...stackoverflowComments);
           break;
         default:
           comments.push(...await this.extractGenericComments(content as string, url, website, sessionId));
@@ -545,6 +636,44 @@ export class CrawlerService {
       console.error(`Error crawling ${url}:`, error);
       return [];
     }
+  }
+
+  private async extractStackOverflowWithAPI(url: string, sessionId: string): Promise<any[]> {
+    try {
+      console.log(`[Crawler] Using StackExchange API for StackOverflow extraction: ${url}`);
+      
+      // Extract tags from the URL or session data
+      // For now, extract from URL if it's a tagged URL
+      const tags = this.extractTagsFromUrl(url);
+      
+      if (tags.length === 0) {
+        console.warn('[Crawler] No tags found for StackOverflow extraction, using generic tech tags');
+        return [];
+      }
+      
+      return await this.stackoverflowExtractor.extractContent(tags, sessionId, 20);
+    } catch (error) {
+      console.error('[Crawler] StackOverflow API extraction failed:', error instanceof Error ? error.message : String(error));
+      return [];
+    }
+  }
+
+  private extractTagsFromUrl(url: string): string[] {
+    // Handle our special API URL format
+    if (url.startsWith('stackexchange://api/tags/')) {
+      const tagString = url.replace('stackexchange://api/tags/', '');
+      return tagString.split(',').map(tag => tag.trim()).filter(tag => tag.length > 0);
+    }
+    
+    // Extract tags from StackOverflow tagged URL (legacy support)
+    const taggedMatch = url.match(/\/questions\/tagged\/([^?]+)/);
+    if (taggedMatch) {
+      const tagString = decodeURIComponent(taggedMatch[1]);
+      return tagString.split('+').map(tag => tag.trim()).filter(tag => tag.length > 0);
+    }
+    
+    // Default fallback tags if URL doesn't contain specific tags
+    return ['javascript']; // Default to common tech tag
   }
 
   private async extractRedditComments(content: string | any, url: string, sessionId: string): Promise<any[]> {

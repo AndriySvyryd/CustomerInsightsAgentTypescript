@@ -16,6 +16,7 @@ export const researchSessions = pgTable("research_sessions", {
   status: sessionStatusEnum("status").notNull().default('active'),
   totalComments: integer("total_comments").notNull().default(0),
   pagesCrawled: integer("pages_crawled").notNull().default(0),
+  metadata: jsonb("metadata"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });

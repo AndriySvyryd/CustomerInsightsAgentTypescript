@@ -45,6 +45,7 @@ const TIMEFRAME_OPTIONS = [
 export default function ResearchSetup({ onSessionCreated, onCancel }: ResearchSetupProps) {
   const [selectedWebsites, setSelectedWebsites] = useState<string[]>(['reddit', 'twitter']);
   const [customWebsites, setCustomWebsites] = useState<string[]>([]);
+  const [stackoverflowTags, setStackoverflowTags] = useState<string[]>([]);
   const [currentStep, setCurrentStep] = useState<'setup' | 'subreddits' | 'starting'>('setup');
   const [tempSessionId, setTempSessionId] = useState<string>('');
   const [subredditSelectionCount, setSubredditSelectionCount] = useState(0);
@@ -62,11 +63,20 @@ export default function ResearchSetup({ onSessionCreated, onCancel }: ResearchSe
 
   const createSessionMutation = useMutation({
     mutationFn: async (data: FormData) => {
-      const response = await apiRequest('POST', '/api/sessions', {
+      const sessionData: any = {
         ...data,
         websites: selectedWebsites,
         customWebsites,
-      });
+      };
+      
+      // Add StackOverflow tags to metadata if StackOverflow is selected
+      if (selectedWebsites.includes('stackoverflow') && stackoverflowTags.length > 0) {
+        sessionData.metadata = {
+          stackoverflowTags: stackoverflowTags
+        };
+      }
+      
+      const response = await apiRequest('POST', '/api/sessions', sessionData);
       return response.json();
     },
     onSuccess: (session) => {
@@ -136,6 +146,17 @@ export default function ResearchSetup({ onSessionCreated, onCancel }: ResearchSe
 
   const removeCustomWebsite = (website: string) => {
     setCustomWebsites(prev => prev.filter(w => w !== website));
+  };
+
+  const addStackOverflowTag = (tag: string) => {
+    const cleanTag = tag.trim().toLowerCase();
+    if (cleanTag && !stackoverflowTags.includes(cleanTag)) {
+      setStackoverflowTags(prev => [...prev, cleanTag]);
+    }
+  };
+
+  const removeStackOverflowTag = (tag: string) => {
+    setStackoverflowTags(prev => prev.filter(t => t !== tag));
   };
 
   const onSubmit = (data: FormData) => {
@@ -375,6 +396,73 @@ export default function ResearchSetup({ onSessionCreated, onCancel }: ResearchSe
                   </div>
                 )}
               </div>
+
+              {/* StackOverflow Tags Section */}
+              {selectedWebsites.includes('stackoverflow') && (
+                <div className="mt-4 p-4 border rounded-lg bg-muted/30">
+                  <Label htmlFor="stackoverflow-tags" className="text-sm font-medium">
+                    Stack Overflow Tags
+                  </Label>
+                  <p className="text-xs text-muted-foreground mt-1 mb-3">
+                    Add specific tags to filter Stack Overflow questions (e.g., javascript, react, typescript)
+                  </p>
+                  <div className="flex gap-2 mt-2">
+                    <Input
+                      id="stackoverflow-tags"
+                      placeholder="e.g., javascript, react, node.js"
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          const target = e.target as HTMLInputElement;
+                          addStackOverflowTag(target.value);
+                          target.value = '';
+                        }
+                      }}
+                      data-testid="input-stackoverflow-tags"
+                    />
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      onClick={(e) => {
+                        const input = e.currentTarget.previousElementSibling as HTMLInputElement;
+                        addStackOverflowTag(input.value);
+                        input.value = '';
+                      }}
+                      data-testid="button-add-stackoverflow-tag"
+                    >
+                      Add Tag
+                    </Button>
+                  </div>
+                  
+                  {stackoverflowTags.length > 0 && (
+                    <div className="mt-3">
+                      <div className="flex flex-wrap gap-2">
+                        {stackoverflowTags.map((tag) => (
+                          <span
+                            key={tag}
+                            className="inline-flex items-center gap-1 bg-blue-100 dark:bg-blue-900/30 text-blue-800 dark:text-blue-200 px-2 py-1 rounded-md text-xs"
+                          >
+                            {tag}
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              className="h-4 w-4 p-0 hover:bg-blue-200 dark:hover:bg-blue-800"
+                              onClick={() => removeStackOverflowTag(tag)}
+                              data-testid={`button-remove-tag-${tag}`}
+                            >
+                              <X className="w-3 h-3" />
+                            </Button>
+                          </span>
+                        ))}
+                      </div>
+                      <p className="text-xs text-muted-foreground mt-2">
+                        {stackoverflowTags.length} tag(s) selected
+                      </p>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             <Button
