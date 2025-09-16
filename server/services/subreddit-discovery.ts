@@ -129,7 +129,69 @@ export class SubredditDiscoveryService {
   }
 
   private getFallbackSubredditsByKeyword(keyword: string): SubredditInfo[] {
+    // Create comprehensive keyword-based fallback mapping
     const fallbackMap: { [key: string]: SubredditInfo[] } = {
+      // Programming and Development
+      'programming': [
+        { name: 'programming', displayName: 'r/programming', title: 'Programming', description: 'Computer programming discussions', subscribers: 4500000, relevanceScore: 100 },
+        { name: 'learnprogramming', displayName: 'r/learnprogramming', title: 'Learn Programming', description: 'Learning to program', subscribers: 3200000, relevanceScore: 85 },
+        { name: 'webdev', displayName: 'r/webdev', title: 'Web Development', description: 'Web development discussions', subscribers: 800000, relevanceScore: 80 }
+      ],
+      'javascript': [
+        { name: 'javascript', displayName: 'r/javascript', title: 'JavaScript', description: 'JavaScript programming language', subscribers: 2100000, relevanceScore: 100 },
+        { name: 'webdev', displayName: 'r/webdev', title: 'Web Development', description: 'Web development discussions', subscribers: 800000, relevanceScore: 85 },
+        { name: 'node', displayName: 'r/node', title: 'Node.js', description: 'Node.js discussions', subscribers: 180000, relevanceScore: 80 }
+      ],
+      'python': [
+        { name: 'Python', displayName: 'r/Python', title: 'Python', description: 'Python programming language', subscribers: 1200000, relevanceScore: 100 },
+        { name: 'learnpython', displayName: 'r/learnpython', title: 'Learn Python', description: 'Learning Python programming', subscribers: 400000, relevanceScore: 85 },
+        { name: 'MachineLearning', displayName: 'r/MachineLearning', title: 'Machine Learning', description: 'Machine learning discussions', subscribers: 2800000, relevanceScore: 70 }
+      ],
+      'react': [
+        { name: 'reactjs', displayName: 'r/reactjs', title: 'React.js', description: 'React JavaScript library', subscribers: 350000, relevanceScore: 100 },
+        { name: 'javascript', displayName: 'r/javascript', title: 'JavaScript', description: 'JavaScript programming language', subscribers: 2100000, relevanceScore: 80 },
+        { name: 'webdev', displayName: 'r/webdev', title: 'Web Development', description: 'Web development discussions', subscribers: 800000, relevanceScore: 75 }
+      ],
+      'csharp': [
+        { name: 'csharp', displayName: 'r/csharp', title: 'C#', description: 'C# programming language', subscribers: 180000, relevanceScore: 100 },
+        { name: 'dotnet', displayName: 'r/dotnet', title: '.NET', description: '.NET framework discussions', subscribers: 120000, relevanceScore: 90 },
+        { name: 'programming', displayName: 'r/programming', title: 'Programming', description: 'Computer programming discussions', subscribers: 4500000, relevanceScore: 60 }
+      ],
+      'dotnet': [
+        { name: 'dotnet', displayName: 'r/dotnet', title: '.NET', description: '.NET framework discussions', subscribers: 120000, relevanceScore: 100 },
+        { name: 'csharp', displayName: 'r/csharp', title: 'C#', description: 'C# programming language', subscribers: 180000, relevanceScore: 85 },
+        { name: 'programming', displayName: 'r/programming', title: 'Programming', description: 'Computer programming discussions', subscribers: 4500000, relevanceScore: 60 }
+      ],
+      'core': [
+        { name: 'dotnet', displayName: 'r/dotnet', title: '.NET', description: '.NET framework discussions', subscribers: 120000, relevanceScore: 90 },
+        { name: 'csharp', displayName: 'r/csharp', title: 'C#', description: 'C# programming language', subscribers: 180000, relevanceScore: 85 },
+        { name: 'programming', displayName: 'r/programming', title: 'Programming', description: 'Computer programming discussions', subscribers: 4500000, relevanceScore: 70 }
+      ],
+      'entity': [
+        { name: 'dotnet', displayName: 'r/dotnet', title: '.NET', description: '.NET framework discussions', subscribers: 120000, relevanceScore: 90 },
+        { name: 'database', displayName: 'r/Database', title: 'Database', description: 'Database discussions', subscribers: 95000, relevanceScore: 85 },
+        { name: 'csharp', displayName: 'r/csharp', title: 'C#', description: 'C# programming language', subscribers: 180000, relevanceScore: 80 }
+      ],
+      'framework': [
+        { name: 'programming', displayName: 'r/programming', title: 'Programming', description: 'Computer programming discussions', subscribers: 4500000, relevanceScore: 80 },
+        { name: 'webdev', displayName: 'r/webdev', title: 'Web Development', description: 'Web development discussions', subscribers: 800000, relevanceScore: 75 },
+        { name: 'dotnet', displayName: 'r/dotnet', title: '.NET', description: '.NET framework discussions', subscribers: 120000, relevanceScore: 70 }
+      ],
+      'database': [
+        { name: 'Database', displayName: 'r/Database', title: 'Database', description: 'Database discussions', subscribers: 95000, relevanceScore: 100 },
+        { name: 'SQL', displayName: 'r/SQL', title: 'SQL', description: 'SQL database language', subscribers: 85000, relevanceScore: 90 },
+        { name: 'programming', displayName: 'r/programming', title: 'Programming', description: 'Computer programming discussions', subscribers: 4500000, relevanceScore: 60 }
+      ],
+      'machine': [
+        { name: 'MachineLearning', displayName: 'r/MachineLearning', title: 'Machine Learning', description: 'Machine learning discussions', subscribers: 2800000, relevanceScore: 100 },
+        { name: 'artificial', displayName: 'r/artificial', title: 'Artificial Intelligence', description: 'AI discussions', subscribers: 180000, relevanceScore: 85 },
+        { name: 'datascience', displayName: 'r/datascience', title: 'Data Science', description: 'Data science discussions', subscribers: 450000, relevanceScore: 80 }
+      ],
+      'learning': [
+        { name: 'MachineLearning', displayName: 'r/MachineLearning', title: 'Machine Learning', description: 'Machine learning discussions', subscribers: 2800000, relevanceScore: 95 },
+        { name: 'learnprogramming', displayName: 'r/learnprogramming', title: 'Learn Programming', description: 'Learning to program', subscribers: 3200000, relevanceScore: 90 },
+        { name: 'datascience', displayName: 'r/datascience', title: 'Data Science', description: 'Data science discussions', subscribers: 450000, relevanceScore: 80 }
+      ],
       // Technology and gadgets
       'sony': [
         { name: 'sony', displayName: 'r/sony', title: 'Sony Products', description: 'Discussion about Sony products', subscribers: 50000, relevanceScore: 90 },
@@ -172,24 +234,54 @@ export class SubredditDiscoveryService {
       return fallbackMap[keywordLower];
     }
 
-    // Check for partial matches
-    const results: SubredditInfo[] = [];
+    // Split keyword into individual words for better matching
+    const keywordWords = keywordLower.split(/\s+/).filter(word => word.length > 2);
+    
+    // Check for partial matches with scoring
+    const results = new Map<string, SubredditInfo>();
+    
+    // First pass: exact word matches
+    for (const word of keywordWords) {
+      if (fallbackMap[word]) {
+        for (const subreddit of fallbackMap[word]) {
+          const key = subreddit.name.toLowerCase();
+          if (!results.has(key)) {
+            results.set(key, { ...subreddit, relevanceScore: subreddit.relevanceScore * 1.0 });
+          }
+        }
+      }
+    }
+    
+    // Second pass: partial matches
     for (const [key, subreddits] of Object.entries(fallbackMap)) {
-      if (keywordLower.includes(key) || key.includes(keywordLower)) {
-        results.push(...subreddits.map(sub => ({ ...sub, relevanceScore: sub.relevanceScore * 0.8 })));
+      // Check if any word in the keyword matches the map key
+      const hasWordMatch = keywordWords.some(word => 
+        word.includes(key) || key.includes(word)
+      );
+      
+      if (hasWordMatch) {
+        for (const subreddit of subreddits) {
+          const resultKey = subreddit.name.toLowerCase();
+          if (!results.has(resultKey)) {
+            results.set(resultKey, { ...subreddit, relevanceScore: subreddit.relevanceScore * 0.8 });
+          }
+        }
       }
     }
 
-    // If no matches, return general tech subreddits
-    if (results.length === 0) {
+    // If no matches, return general tech subreddits based on context clues
+    if (results.size === 0) {
       return [
-        { name: 'technology', displayName: 'r/technology', title: 'Technology', description: 'Technology news and discussion', subscribers: 12000000, relevanceScore: 50 },
-        { name: 'gadgets', displayName: 'r/gadgets', title: 'Gadgets', description: 'Latest gadgets and tech', subscribers: 1800000, relevanceScore: 60 },
-        { name: 'BuyItForLife', displayName: 'r/BuyItForLife', title: 'Buy It For Life', description: 'Durable products', subscribers: 900000, relevanceScore: 40 }
+        { name: 'programming', displayName: 'r/programming', title: 'Programming', description: 'Computer programming discussions', subscribers: 4500000, relevanceScore: 50 },
+        { name: 'technology', displayName: 'r/technology', title: 'Technology', description: 'Technology news and discussion', subscribers: 12000000, relevanceScore: 45 },
+        { name: 'webdev', displayName: 'r/webdev', title: 'Web Development', description: 'Web development discussions', subscribers: 800000, relevanceScore: 40 }
       ];
     }
 
-    return results.slice(0, 10); // Limit to prevent too many results
+    // Return sorted results
+    return Array.from(results.values())
+      .sort((a, b) => b.relevanceScore - a.relevanceScore)
+      .slice(0, 10); // Limit to prevent too many results
   }
 
   private calculateRelevance(subreddit: SubredditInfo, product: string, keywords: string[]): number {
