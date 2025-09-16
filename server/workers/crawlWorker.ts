@@ -2,6 +2,7 @@ import { parentPort } from 'worker_threads';
 import { storage } from '../storage';
 import { openaiService } from '../services/openai';
 import { getTwitterExtractor } from '../services/twitter-extractor';
+import { getYoutubeExtractor } from '../services/youtube-extractor';
 import type { InsertComment } from '@shared/schema';
 
 // Simple web scraping implementation
@@ -31,7 +32,8 @@ async function crawlUrl(url: string, website: string, sessionId: string): Promis
         comments.push(...await twitterExtractor.extractTweets(url, sessionId));
         break;
       case 'youtube':
-        comments.push(...await extractYouTubeComments(html, url));
+        const youtubeExtractor = getYoutubeExtractor();
+        comments.push(...await youtubeExtractor.extractComments(url, sessionId));
         break;
       case 'stackoverflow':
         comments.push(...await extractStackOverflowComments(html, url));
@@ -88,49 +90,7 @@ async function extractRedditComments(html: string, url: string): Promise<InsertC
 }
 
 // Twitter extraction is now handled by the consolidated TwitterExtractor service
-
-async function extractYouTubeComments(html: string, url: string): Promise<InsertComment[]> {
-  const comments: InsertComment[] = [];
-  
-  // YouTube comments are typically loaded via JavaScript/API
-  // This is a simplified extraction that would work on some pages
-  const commentPattern = /"contentText":\{"simpleText":"([^"]+)"/g;
-  const userPattern = /"authorText":\{"simpleText":"([^"]+)"/g;
-
-  let match;
-  const contents = [];
-  const users = [];
-
-  while ((match = commentPattern.exec(html)) !== null) {
-    contents.push(match[1]);
-  }
-
-  commentPattern.lastIndex = 0;
-  while ((match = userPattern.exec(html)) !== null) {
-    users.push(match[1]);
-  }
-
-  const minLength = Math.min(contents.length, users.length, 20);
-  
-  for (let i = 0; i < minLength; i++) {
-    const content = contents[i]?.replace(/\\n/g, ' ').replace(/\\"/g, '"').trim();
-    if (content && content.length > 10) {
-      const languageCode = await openaiService.detectLanguage(content);
-      
-      comments.push({
-        sessionId: '',
-        sourceUrl: url,
-        username: users[i] || 'anonymous',
-        content,
-        languageCode,
-        website: 'youtube',
-        metadata: { extractedAt: new Date().toISOString() }
-      });
-    }
-  }
-
-  return comments;
-}
+// YouTube extraction is now handled by the YoutubeExtractor service
 
 async function extractStackOverflowComments(html: string, url: string): Promise<InsertComment[]> {
   const comments: InsertComment[] = [];

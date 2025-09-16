@@ -1,0 +1,801 @@
+import { getBrowserPool } from './browser-pool';
+import { openaiService } from './openai';
+import type { InsertComment } from '@shared/schema';
+
+interface ExtractedYouTubeComment {
+  username: string;
+  content: string;
+  timestamp: string | null;
+  commentId: string | null;
+  isReply: boolean;
+  likeCount?: number;
+  channelHandle?: string;
+}
+
+interface RateLimitConfig {
+  maxRetries: number;
+  baseDelay: number;
+  maxDelay: number;
+  jitterRange: number;
+}
+
+interface CircuitBreakerConfig {
+  failureThreshold: number;
+  recoveryTimeout: number;
+  monitoringPeriod: number;
+}
+
+class CircuitBreaker {
+  private failures = 0;
+  private lastFailureTime = 0;
+  private state: 'closed' | 'open' | 'half-open' = 'closed';
+
+  constructor(private config: CircuitBreakerConfig) {}
+
+  async execute<T>(operation: () => Promise<T>): Promise<T> {
+    if (this.state === 'open') {
+      if (Date.now() - this.lastFailureTime > this.config.recoveryTimeout) {
+        this.state = 'half-open';
+      } else {
+        throw new Error('Circuit breaker is open');
+      }
+    }
+
+    try {
+      const result = await operation();
+      this.onSuccess();
+      return result;
+    } catch (error) {
+      this.onFailure();
+      throw error;
+    }
+  }
+
+  private onSuccess(): void {
+    this.failures = 0;
+    this.state = 'closed';
+  }
+
+  private onFailure(): void {
+    this.failures++;
+    this.lastFailureTime = Date.now();
+    
+    if (this.failures >= this.config.failureThreshold) {
+      this.state = 'open';
+    }
+  }
+
+  getState(): string {
+    return this.state;
+  }
+}
+
+export class YoutubeExtractor {
+  private rateLimitConfig: RateLimitConfig = {
+    maxRetries: 3,
+    baseDelay: 2000,
+    maxDelay: 30000,
+    jitterRange: 0.1
+  };
+
+  private circuitBreaker = new CircuitBreaker({
+    failureThreshold: 5,
+    recoveryTimeout: 60000, // 1 minute
+    monitoringPeriod: 300000 // 5 minutes
+  });
+
+  async extractComments(url: string, sessionId: string): Promise<InsertComment[]> {
+    return this.circuitBreaker.execute(async () => {
+      return this.extractCommentsInternal(url, sessionId);
+    });
+  }
+
+  private async extractCommentsInternal(url: string, sessionId: string): Promise<InsertComment[]> {
+    const browserPool = getBrowserPool();
+    const { page, releasePage } = await browserPool.acquirePage();
+
+    try {
+      console.log(`Extracting YouTube comments from: ${url}`);
+      
+      // Navigate with retry logic
+      await this.navigateWithRetry(page, url);
+
+      // Wait for page to load and handle potential consent/cookie banners
+      await this.handleConsentBanners(page);
+
+      // Detect page type and handle accordingly
+      const pageType = await this.detectYouTubePageType(page);
+      console.log(`Detected YouTube page type: ${pageType}`);
+
+      let finalComments: ExtractedYouTubeComment[] = [];
+
+      if (pageType === 'search') {
+        // Navigate from search results to video pages and extract comments
+        finalComments = await this.handleSearchResultsPage(page, sessionId);
+      } else if (pageType === 'watch') {
+        // Direct comment extraction from video page
+        finalComments = await this.extractFromVideoPage(page);
+      } else {
+        console.warn(`Unsupported YouTube page type: ${pageType}. Attempting fallback extraction.`);
+        finalComments = await this.extractFromVideoPage(page);
+      }
+
+      // Convert to InsertComment format with optimized language detection
+      const comments = await this.convertToComments(finalComments, url, sessionId);
+
+      console.log(`Successfully extracted ${comments.length} YouTube comments from ${url}`);
+      return comments;
+
+    } finally {
+      await releasePage();
+    }
+  }
+
+  private async navigateWithRetry(page: any, url: string): Promise<void> {
+    for (let attempt = 0; attempt <= this.rateLimitConfig.maxRetries; attempt++) {
+      try {
+        await page.goto(url, {
+          waitUntil: 'networkidle2',
+          timeout: 30000
+        });
+        return; // Success, exit retry loop
+      } catch (error) {
+        if (attempt === this.rateLimitConfig.maxRetries) {
+          throw new Error(`Failed to navigate to ${url} after ${this.rateLimitConfig.maxRetries + 1} attempts: ${error}`);
+        }
+
+        const delay = this.calculateBackoffDelay(attempt);
+        console.warn(`Navigation attempt ${attempt + 1} failed for ${url}, retrying in ${delay}ms:`, error instanceof Error ? error.message : String(error));
+        await this.sleep(delay);
+      }
+    }
+  }
+
+  private calculateBackoffDelay(attempt: number): number {
+    const exponentialDelay = this.rateLimitConfig.baseDelay * Math.pow(2, attempt);
+    const clampedDelay = Math.min(exponentialDelay, this.rateLimitConfig.maxDelay);
+    
+    // Add jitter to avoid thundering herd
+    const jitter = clampedDelay * this.rateLimitConfig.jitterRange * Math.random();
+    return Math.floor(clampedDelay + jitter);
+  }
+
+  private async detectYouTubePageType(page: any): Promise<'search' | 'watch' | 'shorts' | 'channel' | 'unknown'> {
+    try {
+      const url = await page.url();
+      
+      // Direct URL pattern matching first
+      if (url.includes('/watch?v=')) {
+        return 'watch';
+      } else if (url.includes('/results?search_query=')) {
+        return 'search';
+      } else if (url.includes('/shorts/')) {
+        return 'shorts';
+      } else if (url.includes('/channel/') || url.includes('/@')) {
+        return 'channel';
+      }
+
+      // Fallback to DOM-based detection
+      await this.sleep(2000); // Wait for page to load
+
+      const pageIndicators = await page.evaluate(() => {
+        return {
+          hasSearchResults: !!document.querySelector('ytd-video-renderer, ytd-search'),
+          hasVideoPlayer: !!document.querySelector('#movie_player, .html5-video-player'),
+          hasComments: !!document.querySelector('#comments, ytd-comments'),
+          hasChannelInfo: !!document.querySelector('ytd-channel-header-renderer'),
+          hasShortsPlayer: !!document.querySelector('#shorts-player')
+        };
+      });
+
+      if (pageIndicators.hasShortsPlayer) {
+        return 'shorts';
+      } else if (pageIndicators.hasVideoPlayer && pageIndicators.hasComments) {
+        return 'watch';
+      } else if (pageIndicators.hasSearchResults) {
+        return 'search';
+      } else if (pageIndicators.hasChannelInfo) {
+        return 'channel';
+      } else {
+        return 'unknown';
+      }
+    } catch (error) {
+      console.warn('Error detecting YouTube page type:', error);
+      return 'unknown';
+    }
+  }
+
+  private async handleSearchResultsPage(page: any, sessionId: string): Promise<ExtractedYouTubeComment[]> {
+    try {
+      console.log('Handling YouTube search results page');
+      
+      // Wait for search results to load
+      await page.waitForSelector('ytd-video-renderer', { timeout: 10000 });
+      
+      // Get video URLs from search results
+      const videoUrls = await page.evaluate(() => {
+        const videoElements = document.querySelectorAll('ytd-video-renderer a#video-title');
+        const urls: string[] = [];
+        
+        for (let i = 0; i < Math.min(videoElements.length, 5); i++) { // Limit to first 5 videos
+          const element = videoElements[i] as HTMLAnchorElement;
+          if (element?.href) {
+            urls.push(element.href);
+          }
+        }
+        
+        return urls;
+      });
+
+      console.log(`Found ${videoUrls.length} video URLs from search results`);
+      
+      if (videoUrls.length === 0) {
+        console.warn('No video URLs found in search results');
+        return [];
+      }
+
+      // Extract comments from multiple videos
+      const allComments: ExtractedYouTubeComment[] = [];
+      
+      for (let i = 0; i < Math.min(videoUrls.length, 3); i++) { // Process max 3 videos
+        try {
+          const videoUrl = videoUrls[i];
+          console.log(`Navigating to video ${i + 1}: ${videoUrl}`);
+          
+          await this.navigateWithRetry(page, videoUrl);
+          await this.handleConsentBanners(page);
+          
+          const videoComments = await this.extractFromVideoPage(page);
+          allComments.push(...videoComments);
+          
+          console.log(`Extracted ${videoComments.length} comments from video ${i + 1}`);
+          
+          // Add delay between video extractions
+          await this.sleep(2000);
+          
+        } catch (error) {
+          console.warn(`Error extracting from video ${i + 1}:`, error);
+          // Continue with next video
+        }
+      }
+
+      console.log(`Total comments extracted from search results: ${allComments.length}`);
+      return allComments;
+      
+    } catch (error) {
+      console.error('Error handling search results page:', error);
+      return [];
+    }
+  }
+
+  private async extractFromVideoPage(page: any): Promise<ExtractedYouTubeComment[]> {
+    try {
+      // Scroll to load comments section
+      await this.scrollToComments(page);
+
+      // Wait for comments to load
+      try {
+        await page.waitForSelector('#comments', { 
+          timeout: 10000,
+          visible: true 
+        });
+      } catch (error) {
+        console.warn('Comments section not found immediately, trying alternative approach');
+        
+        // Try alternative approach - scroll more and wait
+        await this.performSmartScroll(page, 3000);
+        
+        try {
+          await page.waitForSelector('ytd-comment-thread-renderer', { 
+            timeout: 10000 
+          });
+        } catch (altError) {
+          console.warn('No comments found after alternative approach');
+          return [];
+        }
+      }
+
+      // Perform controlled scrolling to load more comments
+      return await this.performControlledScrolling(page);
+      
+    } catch (error) {
+      console.error('Error extracting from video page:', error);
+      return [];
+    }
+  }
+
+  private async handleConsentBanners(page: any): Promise<void> {
+    try {
+      // Handle YouTube consent/cookie banners
+      const consentSelectors = [
+        'button[aria-label="Accept all"]',
+        'button[aria-label="Accept the use of cookies and other data for the purposes described"]',
+        '[jsaction*="accept"]',
+        'ytd-button-renderer[aria-label*="accept" i]',
+        'c-wiz div[role="button"]',
+        'form[action*="consent"] button[type="submit"]'
+      ];
+
+      for (const selector of consentSelectors) {
+        try {
+          const element = await page.$(selector);
+          if (element) {
+            await element.click();
+            await this.sleep(2000);
+            console.log(`Clicked consent banner with selector: ${selector}`);
+            break;
+          }
+        } catch (e) {
+          // Continue trying other selectors
+        }
+      }
+
+      // Additional wait for page to settle after consent handling
+      await this.sleep(1000);
+    } catch (error) {
+      console.warn('Error handling consent banners:', error);
+      // Don't throw - continue with extraction
+    }
+  }
+
+  private async scrollToComments(page: any): Promise<void> {
+    try {
+      // Scroll down to load the comments section
+      await page.evaluate(() => {
+        return new Promise<void>((resolve) => {
+          let totalHeight = 0;
+          const distance = 400;
+          const timer = setInterval(() => {
+            const scrollHeight = document.body.scrollHeight;
+            window.scrollBy(0, distance);
+            totalHeight += distance;
+
+            // Look for comments section or stop after reasonable scroll
+            const commentsSection = document.querySelector('#comments, ytd-comments');
+            if (commentsSection || totalHeight >= scrollHeight || totalHeight >= 5000) {
+              clearInterval(timer);
+              resolve();
+            }
+          }, 200);
+        });
+      });
+
+      await this.sleep(2000); // Wait for content to load
+    } catch (error) {
+      console.warn('Error scrolling to comments:', error);
+    }
+  }
+
+  private async performControlledScrolling(page: any): Promise<ExtractedYouTubeComment[]> {
+    const extractedComments = new Set<string>(); // Use Set to avoid duplicates
+    const commentData: ExtractedYouTubeComment[] = [];
+    
+    let previousCommentCount = 0;
+    let scrollAttempts = 0;
+    const maxScrolls = 10; // Limit scrolling to avoid infinite loops
+    const maxStagnantAttempts = 3;
+    let stagnantAttempts = 0;
+
+    while (scrollAttempts < maxScrolls && stagnantAttempts < maxStagnantAttempts) {
+      // Extract comments from current view
+      const currentComments = await this.extractCommentsFromCurrentView(page);
+      
+      // Add new unique comments
+      let newCommentsAdded = 0;
+      for (const comment of currentComments) {
+        const commentKey = `${comment.username}-${comment.content.substring(0, 50)}`;
+        if (!extractedComments.has(commentKey)) {
+          extractedComments.add(commentKey);
+          commentData.push(comment);
+          newCommentsAdded++;
+        }
+      }
+
+      console.log(`Scroll ${scrollAttempts + 1}: Found ${currentComments.length} comments, ${newCommentsAdded} new, total unique: ${commentData.length}`);
+
+      // Check if we're getting new content
+      if (commentData.length === previousCommentCount) {
+        stagnantAttempts++;
+        console.log(`No new comments found, stagnant attempts: ${stagnantAttempts}`);
+      } else {
+        stagnantAttempts = 0; // Reset if we found new content
+      }
+
+      previousCommentCount = commentData.length;
+
+      // Break if we have enough comments
+      if (commentData.length >= 30) {
+        console.log('Reached target comment count, stopping scroll');
+        break;
+      }
+
+      // Scroll down in comments section specifically
+      await this.scrollInCommentsSection(page);
+      
+      // Wait for new content to load
+      await this.sleep(3000);
+      scrollAttempts++;
+    }
+
+    console.log(`Scrolling completed. Total unique YouTube comments extracted: ${commentData.length}`);
+    return commentData;
+  }
+
+  private async scrollInCommentsSection(page: any): Promise<void> {
+    try {
+      await page.evaluate(() => {
+        // Try to scroll within the comments section specifically
+        const commentsSection = document.querySelector('#comments');
+        if (commentsSection) {
+          commentsSection.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+        
+        // Also scroll the main page
+        window.scrollBy(0, 800);
+        
+        // Try to click "Show more" button if it exists
+        const showMoreButton = document.querySelector('ytd-button-renderer[aria-label*="Show more"], [aria-label*="Show more replies"]');
+        if (showMoreButton) {
+          (showMoreButton as HTMLElement).click();
+        }
+      });
+    } catch (error) {
+      console.warn('Error scrolling in comments section:', error);
+    }
+  }
+
+  private async performSmartScroll(page: any, scrollDistance: number = 800): Promise<void> {
+    try {
+      await page.evaluate((distance: number) => {
+        return new Promise<void>((resolve) => {
+          let totalHeight = 0;
+          const scrollStep = 200;
+          const timer = setInterval(() => {
+            window.scrollBy(0, scrollStep);
+            totalHeight += scrollStep;
+
+            if (totalHeight >= distance) {
+              clearInterval(timer);
+              resolve();
+            }
+          }, 100);
+        });
+      }, scrollDistance);
+    } catch (error) {
+      console.warn('Error during smart scroll:', error);
+    }
+  }
+
+  private async extractCommentsFromCurrentView(page: any): Promise<ExtractedYouTubeComment[]> {
+    try {
+      return await page.evaluate(() => {
+        const comments: ExtractedYouTubeComment[] = [];
+        
+        // Updated selectors for YouTube's current structure
+        const commentSelectors = [
+          'ytd-comment-thread-renderer',
+          'ytd-comment-renderer',
+          '#comment'
+        ];
+
+        let commentElements: NodeListOf<Element> | null = null;
+
+        // Try different selectors
+        for (const selector of commentSelectors) {
+          const elements = document.querySelectorAll(selector);
+          if (elements.length > 0) {
+            commentElements = elements;
+            break;
+          }
+        }
+
+        if (!commentElements || commentElements.length === 0) {
+          return comments;
+        }
+
+        for (let i = 0; i < commentElements.length; i++) {
+          const commentElement = commentElements[i];
+          
+          try {
+            // Extract username with multiple fallbacks
+            let username = 'anonymous';
+            const usernameSelectors = [
+              '#author-text span',
+              'ytd-comment-renderer #author-text',
+              '.style-scope.ytd-comment-renderer span[dir="auto"]',
+              'a[href*="/channel/"] span',
+              'a[href*="/@"] span'
+            ];
+            
+            for (const selector of usernameSelectors) {
+              const element = commentElement.querySelector(selector);
+              if (element?.textContent?.trim()) {
+                username = element.textContent.trim();
+                break;
+              }
+            }
+
+            // Extract comment content with fallbacks
+            let content = '';
+            const contentSelectors = [
+              '#content-text',
+              'ytd-comment-renderer #content-text',
+              '.style-scope.ytd-expandable-comment-renderer',
+              '#comment-content span[dir="auto"]',
+              '.comment-renderer-content span'
+            ];
+
+            for (const selector of contentSelectors) {
+              const element = commentElement.querySelector(selector);
+              if (element?.textContent?.trim()) {
+                content = element.textContent.trim();
+                break;
+              }
+            }
+
+            // Skip if no meaningful content found
+            if (!content || content.length < 5) continue;
+
+            // Extract timestamp
+            let timestamp: string | null = null;
+            const timeSelectors = [
+              'ytd-comment-renderer #published-time-text a',
+              '.published-time-text a',
+              'a[href*="#"][dir="auto"]'
+            ];
+
+            for (const selector of timeSelectors) {
+              const element = commentElement.querySelector(selector);
+              if (element?.textContent?.trim()) {
+                const timeText = element.textContent.trim();
+                // Convert relative time to approximate date
+                timestamp = this.parseRelativeTime(timeText);
+                break;
+              }
+            }
+
+            // Extract like count
+            let likeCount = 0;
+            const likeSelectors = [
+              '#vote-count-middle',
+              '.style-scope.ytd-comment-action-buttons-renderer span[aria-label*="like"]',
+              'span[aria-label*="likes"]'
+            ];
+
+            for (const selector of likeSelectors) {
+              const element = commentElement.querySelector(selector);
+              if (element?.textContent?.trim()) {
+                const likeText = element.textContent.trim();
+                likeCount = parseInt(likeText.replace(/[^0-9]/g, '')) || 0;
+                break;
+              }
+            }
+
+            // Check if this is a reply
+            const isReply = commentElement.closest('ytd-comment-replies-renderer') !== null;
+
+            // Extract comment ID if available
+            let commentId: string | null = null;
+            const commentIdElement = commentElement.querySelector('[data-cid]');
+            if (commentIdElement) {
+              commentId = commentIdElement.getAttribute('data-cid');
+            }
+
+            comments.push({
+              username,
+              content,
+              timestamp,
+              commentId,
+              isReply,
+              likeCount
+            });
+
+          } catch (error) {
+            console.warn('Error extracting individual YouTube comment:', error);
+          }
+        }
+        
+        return comments;
+      });
+    } catch (error) {
+      console.error('Error extracting YouTube comments from current view:', error);
+      return [];
+    }
+  }
+
+  private parseRelativeTime(timeText: string): string {
+    // Convert relative times like "2 hours ago", "3 days ago" to ISO string
+    const now = new Date();
+    const lowerTime = timeText.toLowerCase();
+    
+    if (lowerTime.includes('second')) {
+      const seconds = parseInt(lowerTime.match(/\d+/)?.[0] || '0');
+      now.setSeconds(now.getSeconds() - seconds);
+    } else if (lowerTime.includes('minute')) {
+      const minutes = parseInt(lowerTime.match(/\d+/)?.[0] || '0');
+      now.setMinutes(now.getMinutes() - minutes);
+    } else if (lowerTime.includes('hour')) {
+      const hours = parseInt(lowerTime.match(/\d+/)?.[0] || '0');
+      now.setHours(now.getHours() - hours);
+    } else if (lowerTime.includes('day')) {
+      const days = parseInt(lowerTime.match(/\d+/)?.[0] || '0');
+      now.setDate(now.getDate() - days);
+    } else if (lowerTime.includes('week')) {
+      const weeks = parseInt(lowerTime.match(/\d+/)?.[0] || '0');
+      now.setDate(now.getDate() - (weeks * 7));
+    } else if (lowerTime.includes('month')) {
+      const months = parseInt(lowerTime.match(/\d+/)?.[0] || '0');
+      now.setMonth(now.getMonth() - months);
+    } else if (lowerTime.includes('year')) {
+      const years = parseInt(lowerTime.match(/\d+/)?.[0] || '0');
+      now.setFullYear(now.getFullYear() - years);
+    }
+    
+    return now.toISOString();
+  }
+
+  private async convertToComments(
+    youtubeComments: ExtractedYouTubeComment[], 
+    sourceUrl: string, 
+    sessionId: string
+  ): Promise<InsertComment[]> {
+    const comments: InsertComment[] = [];
+    
+    // Batch language detection to optimize costs
+    const contents = youtubeComments.map(comment => comment.content);
+    const languageCodes = await this.batchDetectLanguages(contents);
+
+    for (let i = 0; i < youtubeComments.length; i++) {
+      const ytComment = youtubeComments[i];
+      const languageCode = languageCodes[i] || 'en';
+
+      comments.push({
+        sessionId,
+        sourceUrl,
+        anchorUrl: ytComment.commentId ? `${sourceUrl}&lc=${ytComment.commentId}` : sourceUrl,
+        username: ytComment.username,
+        content: ytComment.content,
+        datePosted: ytComment.timestamp ? new Date(ytComment.timestamp) : undefined,
+        languageCode,
+        website: 'youtube',
+        metadata: {
+          extractedAt: new Date().toISOString(),
+          extractionMethod: 'puppeteer-pooled',
+          isReply: ytComment.isReply,
+          likeCount: ytComment.likeCount,
+          commentId: ytComment.commentId,
+          circuitBreakerState: this.circuitBreaker.getState()
+        }
+      });
+    }
+
+    return comments;
+  }
+
+  private async batchDetectLanguages(contents: string[]): Promise<string[]> {
+    if (contents.length === 0) return [];
+
+    // Use heuristic detection first to save costs
+    const results: string[] = [];
+    const needsOpenAI: { index: number; content: string }[] = [];
+
+    for (let i = 0; i < contents.length; i++) {
+      const content = contents[i];
+      const heuristicLang = this.detectLanguageHeuristic(content);
+      
+      if (heuristicLang) {
+        results[i] = heuristicLang;
+      } else {
+        needsOpenAI.push({ index: i, content });
+      }
+    }
+
+    // Batch remaining content for OpenAI detection
+    if (needsOpenAI.length > 0) {
+      try {
+        // Process in smaller batches to avoid token limits
+        const batchSize = 5;
+        for (let i = 0; i < needsOpenAI.length; i += batchSize) {
+          const batch = needsOpenAI.slice(i, i + batchSize);
+          const batchContents = batch.map(item => item.content);
+          
+          const batchLanguages = await this.detectLanguagesBatch(batchContents);
+          
+          batch.forEach((item, index) => {
+            results[item.index] = batchLanguages[index] || 'en';
+          });
+        }
+      } catch (error) {
+        console.warn('Batch language detection failed, using fallback:', error);
+        // Fill remaining with 'en'
+        needsOpenAI.forEach(item => {
+          results[item.index] = 'en';
+        });
+      }
+    }
+
+    return results;
+  }
+
+  private detectLanguageHeuristic(content: string): string | null {
+    // Simple heuristic-based language detection to save costs
+    const text = content.toLowerCase();
+    
+    // English indicators
+    if (/\b(the|and|is|are|was|were|have|has|will|would|could|should|this|that)\b/.test(text)) {
+      return 'en';
+    }
+    
+    // Spanish indicators
+    if (/\b(el|la|es|son|y|de|en|un|una|que|con|por|como|pero)\b/.test(text)) {
+      return 'es';
+    }
+    
+    // French indicators
+    if (/\b(le|la|les|est|sont|et|de|dans|un|une|que|avec|pour|comme|mais)\b/.test(text)) {
+      return 'fr';
+    }
+    
+    // German indicators
+    if (/\b(der|die|das|ist|sind|und|von|in|ein|eine|dass|mit|für|wie|aber)\b/.test(text)) {
+      return 'de';
+    }
+    
+    // Portuguese indicators  
+    if (/\b(o|a|os|as|é|são|e|de|em|um|uma|que|com|para|como|mas)\b/.test(text)) {
+      return 'pt';
+    }
+    
+    // Japanese indicators (basic detection)
+    if (/[\u3040-\u309f\u30a0-\u30ff\u4e00-\u9faf]/.test(text)) {
+      return 'ja';
+    }
+    
+    // Arabic indicators
+    if (/[\u0600-\u06ff]/.test(text)) {
+      return 'ar';
+    }
+    
+    return null; // Needs OpenAI detection
+  }
+
+  private async detectLanguagesBatch(contents: string[]): Promise<string[]> {
+    try {
+      // Combine multiple contents into one request to save costs
+      const combinedText = contents.join('\n---SEPARATOR---\n');
+      const prompt = `Detect the language of each text segment separated by "---SEPARATOR---". Return only language codes separated by commas (e.g., "en,es,fr"). Text segments:\n\n${combinedText}`;
+      
+      const result = await openaiService.detectLanguage(prompt);
+      const languages = result.split(',').map(lang => lang.trim());
+      
+      // Ensure we have a language for each content
+      return contents.map((_, index) => languages[index] || 'en');
+    } catch (error) {
+      console.warn('OpenAI batch language detection failed:', error);
+      return contents.map(() => 'en');
+    }
+  }
+
+  private sleep(ms: number): Promise<void> {
+    return new Promise(resolve => setTimeout(resolve, ms));
+  }
+
+  // Method to get extractor statistics
+  getStats(): {
+    circuitBreakerState: string;
+  } {
+    return {
+      circuitBreakerState: this.circuitBreaker.getState()
+    };
+  }
+}
+
+// Singleton instance for reuse
+let youtubeExtractorInstance: YoutubeExtractor | null = null;
+
+export const getYoutubeExtractor = (): YoutubeExtractor => {
+  if (!youtubeExtractorInstance) {
+    youtubeExtractorInstance = new YoutubeExtractor();
+  }
+  return youtubeExtractorInstance;
+};

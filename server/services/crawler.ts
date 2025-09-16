@@ -3,6 +3,7 @@ import { storage } from "../storage";
 import { vectorDbService } from "./vectordb";
 import { openaiService } from "./openai";
 import { getTwitterExtractor } from "./twitter-extractor";
+import { getYoutubeExtractor } from "./youtube-extractor";
 import type { ResearchSession, InsertCrawlQueue } from "@shared/schema";
 import path from "path";
 import { fileURLToPath } from "url";
@@ -429,7 +430,8 @@ export class CrawlerService {
           comments.push(...await twitterExtractor.extractTweets(url, sessionId));
           break;
         case 'youtube':
-          comments.push(...await this.extractYouTubeComments(content as string, url, sessionId));
+          const youtubeExtractor = getYoutubeExtractor();
+          comments.push(...await youtubeExtractor.extractComments(url, sessionId));
           break;
         case 'stackoverflow':
           comments.push(...await this.extractStackOverflowComments(content as string, url, sessionId));
