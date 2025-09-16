@@ -88,15 +88,16 @@ export class YoutubeExtractor {
     return this.circuitBreaker.execute(async () => {
       const browserPool = getBrowserPool();
       
-      if (!browserPool.isBrowserSupported()) {
-        console.warn('Browser functionality unavailable, using fallback YouTube extraction');
+      const browserSupported = await browserPool.isBrowserSupported();
+      if (!browserSupported) {
+        console.warn('Browser functionality unavailable, using YouTube Data API fallback');
         return this.extractCommentsFallback(url, sessionId);
       }
       
       try {
         return this.extractCommentsInternal(url, sessionId);
       } catch (error) {
-        console.warn('Browser extraction failed, falling back to basic method:', error instanceof Error ? error.message : String(error));
+        console.warn('Browser extraction failed, falling back to YouTube Data API:', error instanceof Error ? error.message : String(error));
         return this.extractCommentsFallback(url, sessionId);
       }
     });
@@ -789,27 +790,143 @@ export class YoutubeExtractor {
   }
 
   private async extractCommentsFallback(url: string, sessionId: string): Promise<InsertComment[]> {
-    console.log(`Using fallback extraction for YouTube URL: ${url}`);
+    console.log(`Using YouTube Data API fallback for URL: ${url}`);
     
-    // Create a placeholder comment explaining the limitation
-    const fallbackComment: InsertComment = {
-      sessionId,
-      sourceUrl: url,
-      anchorUrl: url,
-      username: 'system',
-      content: `YouTube comment extraction is temporarily unavailable due to system limitations. Browser-based extraction requires additional system dependencies. The research will continue with other available data sources like Reddit and Stack Overflow.`,
-      datePosted: new Date(),
-      languageCode: 'en',
-      website: 'youtube',
-      metadata: {
-        extractedAt: new Date().toISOString(),
-        extractionMethod: 'fallback',
-        reason: 'browser_unavailable'
+    try {
+      const videoId = this.extractVideoId(url);
+      if (!videoId) {
+        throw new Error('Could not extract video ID from URL');
       }
-    };
-    
-    return [fallbackComment];
+      
+      return await this.extractCommentsViaAPI(videoId, sessionId, url);
+    } catch (error) {
+      console.warn('YouTube API extraction failed:', error instanceof Error ? error.message : String(error));
+      
+      // Create a fallback comment explaining the limitation
+      const fallbackComment: InsertComment = {
+        sessionId,
+        sourceUrl: url,
+        anchorUrl: url,
+        username: 'system',
+        content: `YouTube comment extraction is temporarily unavailable. This could be due to API limitations, private videos, or disabled comments. The research will continue with other available data sources like Reddit and Stack Overflow.`,
+        datePosted: new Date(),
+        languageCode: 'en',
+        website: 'youtube',
+        metadata: {
+          extractedAt: new Date().toISOString(),
+          extractionMethod: 'fallback',
+          reason: 'api_unavailable'
+        }
+      };
+      
+      return [fallbackComment];
+    }
   }
+
+  private extractVideoId(url: string): string | null {
+    // Extract video ID from various YouTube URL formats
+    const patterns = [
+      /(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/embed\/)([^&\n?#]+)/,
+      /youtube\.com\/.*[?&]v=([^&\n?#]+)/
+    ];
+    
+    for (const pattern of patterns) {
+      const match = url.match(pattern);
+      if (match) {
+        return match[1];
+      }
+    }
+    
+    return null;
+  }
+
+  private async extractCommentsViaAPI(videoId: string, sessionId: string, sourceUrl: string): Promise<InsertComment[]> {
+    const apiKey = process.env.YOUTUBE_API_KEY;
+    if (!apiKey) {
+      throw new Error('YouTube API key not configured');
+    }
+
+    const comments: InsertComment[] = [];
+    let nextPageToken: string | null = null;
+    let totalFetched = 0;
+    const maxComments = 100; // Limit to avoid excessive API usage
+
+    try {
+      do {
+        const apiUrl = `https://www.googleapis.com/youtube/v3/commentThreads?key=${apiKey}&textFormat=plainText&part=snippet&videoId=${videoId}&maxResults=50${nextPageToken ? `&pageToken=${nextPageToken}` : ''}`;
+        
+        const response = await fetch(apiUrl);
+        
+        if (!response.ok) {
+          if (response.status === 403) {
+            const errorData: any = await response.json().catch(() => ({}));
+            if (errorData.error?.errors?.[0]?.reason === 'commentsDisabled') {
+              throw new Error('Comments are disabled for this video');
+            }
+            throw new Error('API access denied - check quota or permissions');
+          }
+          throw new Error(`YouTube API error: ${response.status}`);
+        }
+
+        const data: any = await response.json();
+        
+        if (!data.items || data.items.length === 0) {
+          break;
+        }
+
+        for (const item of data.items) {
+          const snippet = item.snippet.topLevelComment.snippet;
+          
+          let languageCode = 'en';
+          try {
+            languageCode = await openaiService.detectLanguage(snippet.textDisplay);
+          } catch (error) {
+            // Use heuristic fallback if OpenAI fails
+            languageCode = this.detectLanguageHeuristic(snippet.textDisplay) || 'en';
+          }
+
+          comments.push({
+            sessionId,
+            sourceUrl,
+            anchorUrl: `https://www.youtube.com/watch?v=${videoId}&lc=${item.snippet.topLevelComment.id}`,
+            username: snippet.authorDisplayName || 'anonymous',
+            content: snippet.textDisplay,
+            datePosted: new Date(snippet.publishedAt),
+            languageCode,
+            website: 'youtube',
+            metadata: {
+              extractedAt: new Date().toISOString(),
+              extractionMethod: 'youtube_api',
+              likeCount: snippet.likeCount || 0,
+              commentId: item.snippet.topLevelComment.id,
+              authorChannelId: snippet.authorChannelId?.value
+            }
+          });
+
+          totalFetched++;
+          if (totalFetched >= maxComments) {
+            break;
+          }
+        }
+
+        nextPageToken = data.nextPageToken;
+        
+        // Add delay between API requests to be respectful
+        if (nextPageToken && totalFetched < maxComments) {
+          await this.sleep(1000);
+        }
+
+      } while (nextPageToken && totalFetched < maxComments);
+
+      console.log(`Successfully extracted ${comments.length} YouTube comments via API for video ${videoId}`);
+      return comments;
+
+    } catch (error) {
+      console.error('Error fetching YouTube comments via API:', error);
+      throw error;
+    }
+  }
+
 
   private sleep(ms: number): Promise<void> {
     return new Promise(resolve => setTimeout(resolve, ms));

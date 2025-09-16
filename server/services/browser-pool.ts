@@ -70,7 +70,8 @@ export class BrowserPoolService {
     };
 
     this.startHealthCheck();
-    this.initializePool();
+    // Lazy initialize the pool when first needed instead of constructor
+    // this.initializePool();
   }
 
   private async initializePool(): Promise<void> {
@@ -222,11 +223,20 @@ export class BrowserPoolService {
     console.log(`Health check complete. Pool size: ${this.pool.length}, Healthy: ${this.pool.filter(i => i.isHealthy).length}`);
   }
 
-  isBrowserSupported(): boolean {
+  async isBrowserSupported(): Promise<boolean> {
+    // Lazy initialize if not attempted yet
+    if (!this.initializationAttempted) {
+      await this.initializePool();
+    }
     return this.isBrowserAvailable;
   }
 
   async acquirePage(): Promise<{ page: Page; releasePage: () => Promise<void> }> {
+    // Lazy initialize if not attempted yet
+    if (!this.initializationAttempted) {
+      await this.initializePool();
+    }
+    
     if (!this.isBrowserAvailable) {
       throw new Error('Browser functionality is not available. Please check system dependencies.');
     }

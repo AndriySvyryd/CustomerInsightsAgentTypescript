@@ -95,7 +95,8 @@ export class TwitterExtractor {
     return this.circuitBreaker.execute(async () => {
       const browserPool = getBrowserPool();
       
-      if (!browserPool.isBrowserSupported()) {
+      const browserSupported = await browserPool.isBrowserSupported();
+      if (!browserSupported) {
         console.warn('Browser functionality unavailable, using fallback Twitter extraction');
         return this.extractTweetsFallback(url, sessionId);
       }
