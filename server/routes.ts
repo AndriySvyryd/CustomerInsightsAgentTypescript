@@ -7,6 +7,7 @@ import { crawlerService } from "./services/crawler";
 import { openaiService } from "./services/openai";
 import { vectorDbService } from "./services/vectordb";
 import { subredditDiscoveryService } from "./services/subreddit-discovery";
+import { retryManager } from "./services/retry-manager";
 
 export async function registerRoutes(app: Express): Promise<Server> {
   const httpServer = createServer(app);
@@ -171,6 +172,32 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.json(websiteStats);
     } catch (error) {
       res.status(500).json({ error: 'Failed to fetch website statistics' });
+    }
+  });
+
+  // Retry and Cooldown Status
+  app.get('/api/sessions/:id/retry-status', async (req, res) => {
+    try {
+      const cooldownStatuses = await retryManager.getAllCooldownStatuses(req.params.id);
+      res.json(cooldownStatuses);
+    } catch (error) {
+      res.status(500).json({ error: 'Failed to fetch retry status' });
+    }
+  });
+
+  app.post('/api/sessions/:id/reset-cooldowns', async (req, res) => {
+    try {
+      await retryManager.resetAllCooldowns(req.params.id);
+      
+      // Broadcast the reset to connected clients
+      broadcastUpdate(req.params.id, {
+        type: 'retry_status',
+        data: { message: 'All cooldowns reset', cooldowns: [] }
+      });
+      
+      res.json({ success: true, message: 'All cooldowns reset' });
+    } catch (error) {
+      res.status(500).json({ error: 'Failed to reset cooldowns' });
     }
   });
 

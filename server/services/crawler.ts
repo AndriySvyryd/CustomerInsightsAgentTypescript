@@ -4,12 +4,13 @@ import { vectorDbService } from "./vectordb";
 import { openaiService } from "./openai";
 import { getTwitterExtractor } from "./twitter-extractor";
 import { getYoutubeExtractor } from "./youtube-extractor";
+import { retryManager } from "./retry-manager";
 import type { ResearchSession, InsertCrawlQueue } from "@shared/schema";
 import path from "path";
 import { fileURLToPath } from "url";
 
 interface CrawlUpdate {
-  type: 'progress' | 'comment' | 'error' | 'complete';
+  type: 'progress' | 'comment' | 'error' | 'complete' | 'retry_status';
   sessionId: string;
   data: any;
 }
@@ -22,6 +23,16 @@ export class CrawlerService {
     pagesCrawled: number;
     lastActiveWebsite?: string;
   }>();
+
+  // Helper method to broadcast retry status updates
+  private async broadcastRetryStatus(sessionId: string, onUpdate: (update: CrawlUpdate) => void): Promise<void> {
+    const cooldownStatuses = await retryManager.getAllCooldownStatuses(sessionId);
+    onUpdate({
+      type: 'retry_status',
+      sessionId,
+      data: { cooldowns: cooldownStatuses }
+    });
+  }
 
   async startCrawling(
     sessionId: string, 
@@ -306,54 +317,139 @@ export class CrawlerService {
           data: { currentUrl: crawlItem.url, website: crawlItem.website }
         });
 
-        // Perform actual web crawling
-        console.log(`Crawling: ${crawlItem.url}`);
-        const extractedComments = await this.crawlUrl(crawlItem.url, crawlItem.website, sessionId);
+        // Check if website is in cooldown before attempting to crawl
+        const cooldownBefore = await storage.getCrawlCooldown(sessionId, crawlItem.website);
+        const isInCooldown = await retryManager.isWebsiteInCooldown(sessionId, crawlItem.website);
+        const cooldownAfter = await storage.getCrawlCooldown(sessionId, crawlItem.website);
         
-        // Save comments to database
-        let savedComments = 0;
-        for (const comment of extractedComments) {
-          try {
-            const savedComment = await storage.createComment(comment);
-            savedComments++;
-            
-            // Notify about new comment
-            onUpdate({
-              type: 'comment',
-              sessionId,
-              data: savedComment
-            });
-          } catch (error) {
-            console.error('Error saving comment:', error);
-          }
+        // If cooldown was cleared, broadcast the update
+        if (cooldownBefore && cooldownBefore.state !== 'idle' && (!cooldownAfter || cooldownAfter.state === 'idle')) {
+          console.log(`Cooldown expired for ${crawlItem.website}`);
+          await this.broadcastRetryStatus(sessionId, onUpdate);
+        }
+        
+        if (isInCooldown) {
+          const timeRemaining = await retryManager.getCooldownTimeRemaining(sessionId, crawlItem.website);
+          console.log(`Skipping ${crawlItem.website} - in cooldown for ${Math.round(timeRemaining / 1000)}s`);
+          
+          onUpdate({
+            type: 'progress',
+            sessionId,
+            data: { 
+              skippedUrl: crawlItem.url,
+              website: crawlItem.website,
+              reason: 'cooldown',
+              cooldownRemainingMs: timeRemaining
+            }
+          });
+          
+          // Add small delay before checking next item
+          await new Promise(resolve => setTimeout(resolve, 500));
+          continue;
         }
 
-        // Mark as processed
-        await storage.markCrawlItemProcessed(crawlItem.id);
-        
-        console.log(`Extracted ${extractedComments.length} comments from ${crawlItem.url}, saved ${savedComments}`);
-        
-        // Update progress
-        const progress = this.sessionProgress.get(sessionId) || { totalComments: 0, pagesCrawled: 0 };
-        progress.pagesCrawled++;
-        progress.totalComments += savedComments;
-        this.sessionProgress.set(sessionId, progress);
+        try {
+          // Perform actual web crawling
+          console.log(`Crawling: ${crawlItem.url}`);
+          const extractedComments = await this.crawlUrl(crawlItem.url, crawlItem.website, sessionId);
+          
+          // Save comments to database
+          let savedComments = 0;
+          for (const comment of extractedComments) {
+            try {
+              const savedComment = await storage.createComment(comment);
+              savedComments++;
+              
+              // Notify about new comment
+              onUpdate({
+                type: 'comment',
+                sessionId,
+                data: savedComment
+              });
+            } catch (error) {
+              console.error('Error saving comment:', error);
+            }
+          }
 
-        // Update session stats
-        await storage.updateResearchSession(sessionId, {
-          pagesCrawled: progress.pagesCrawled,
-          totalComments: progress.totalComments
-        });
+          // Mark as processed on success
+          await storage.markCrawlItemProcessed(crawlItem.id);
+          
+          console.log(`Extracted ${extractedComments.length} comments from ${crawlItem.url}, saved ${savedComments}`);
+          
+          // Update progress
+          const progress = this.sessionProgress.get(sessionId) || { totalComments: 0, pagesCrawled: 0 };
+          progress.pagesCrawled++;
+          progress.totalComments += savedComments;
+          this.sessionProgress.set(sessionId, progress);
 
-        onUpdate({
-          type: 'progress',
-          sessionId,
-          data: { 
-            completedUrl: crawlItem.url,
+          // Update session stats
+          await storage.updateResearchSession(sessionId, {
             pagesCrawled: progress.pagesCrawled,
             totalComments: progress.totalComments
+          });
+
+          onUpdate({
+            type: 'progress',
+            sessionId,
+            data: { 
+              completedUrl: crawlItem.url,
+              pagesCrawled: progress.pagesCrawled,
+              totalComments: progress.totalComments
+            }
+          });
+
+          // Reset consecutive failures on success
+          consecutiveFailures = 0;
+
+        } catch (crawlError) {
+          console.error(`Error crawling ${crawlItem.url}:`, crawlError);
+          
+          // Extract HTTP status code if available
+          let statusCode: number | undefined;
+          if (crawlError instanceof Error && crawlError.message.includes('HTTP ')) {
+            const statusMatch = crawlError.message.match(/HTTP (\d+)/);
+            if (statusMatch) {
+              statusCode = parseInt(statusMatch[1]);
+            }
           }
-        });
+
+          // Handle error through retry manager
+          await retryManager.handleFailedCrawl(
+            crawlItem.id,
+            sessionId,
+            crawlItem.website,
+            crawlError as Error,
+            crawlItem.retryCount || 0,
+            statusCode
+          );
+
+          // Send error update with retry information
+          const retryResult = await retryManager.shouldRetry(
+            sessionId,
+            crawlItem.website,
+            crawlError as Error,
+            crawlItem.retryCount || 0,
+            statusCode
+          );
+
+          onUpdate({
+            type: 'error',
+            sessionId,
+            data: { 
+              url: crawlItem.url,
+              website: crawlItem.website,
+              error: crawlError instanceof Error ? crawlError.message : String(crawlError),
+              willRetry: retryResult.shouldRetry,
+              nextRetryAt: retryResult.nextRetryAt,
+              errorType: retryResult.errorType
+            }
+          });
+
+          // Always broadcast updated retry status after error handling
+          await this.broadcastRetryStatus(sessionId, onUpdate);
+
+          consecutiveFailures++;
+        }
 
         // Add delay between requests
         await new Promise(resolve => setTimeout(resolve, 1000));

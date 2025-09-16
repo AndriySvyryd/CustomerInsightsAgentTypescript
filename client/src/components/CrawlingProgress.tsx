@@ -1,10 +1,13 @@
-import { useQuery } from "@tanstack/react-query";
-import { RotateCw, Database, Clock, TrendingUp, AlertCircle, CheckCircle, Activity, Users, Globe, ExternalLink } from "lucide-react";
+import { useQuery, useMutation } from "@tanstack/react-query";
+import { RotateCw, Database, Clock, TrendingUp, AlertCircle, CheckCircle, Activity, Users, Globe, ExternalLink, RefreshCw } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { useWebSocket } from "@/hooks/useWebSocket";
 import { useEffect, useState } from "react";
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, PieChart, Pie, Cell, BarChart, Bar, ResponsiveContainer } from "recharts";
+import { apiRequest, queryClient } from "@/lib/queryClient";
+import { useToast } from "@/hooks/use-toast";
 
 interface CrawlingProgressProps {
   sessionId: string;
@@ -28,6 +31,14 @@ interface SourceProgress {
   comments: number;
   isActive: boolean;
   currentUrl?: string;
+  retryStatus?: RetryStatus;
+}
+
+interface RetryStatus {
+  state: 'idle' | 'cooldown' | 'blocked';
+  timeRemainingMs: number;
+  nextRetryAt?: Date;
+  lastErrorType?: string;
 }
 
 interface WebsiteStats {
@@ -78,6 +89,8 @@ export default function CrawlingProgress({ sessionId }: CrawlingProgressProps) {
   const [crawlingRate, setCrawlingRate] = useState(0);
   const [successfulUrls, setSuccessfulUrls] = useState<string[]>([]);
   const [failedUrls, setFailedUrls] = useState<string[]>([]);
+  const [retryStatuses, setRetryStatuses] = useState<Map<string, RetryStatus>>(new Map());
+  const { toast } = useToast();
 
   const { data: stats, refetch } = useQuery<CrawlStats>({
     queryKey: ['/api/sessions', sessionId, 'stats'],
@@ -94,33 +107,98 @@ export default function CrawlingProgress({ sessionId }: CrawlingProgressProps) {
     refetchInterval: 60000, // Even less frequent since subreddits don't change during crawling
   });
 
+  const { data: retryStatusData } = useQuery<Array<{
+    website: string;
+    state: string;
+    timeRemainingMs: number;
+    nextRetryAt?: Date;
+    lastErrorType?: string;
+  }>>({
+    queryKey: ['/api/sessions', sessionId, 'retry-status'],
+    refetchInterval: 5000, // Frequent updates for countdown timers
+  });
+
   const { lastMessage } = useWebSocket(`/ws?sessionId=${sessionId}`);
+
+  const resetCooldownsMutation = useMutation({
+    mutationFn: async () => {
+      const response = await apiRequest('POST', `/api/sessions/${sessionId}/reset-cooldowns`);
+      return response.json();
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({
+        queryKey: ['/api/sessions', sessionId, 'retry-status']
+      });
+      toast({
+        title: "Cooldowns reset",
+        description: "All retry timers have been cleared",
+      });
+    },
+    onError: () => {
+      toast({
+        title: "Error",
+        description: "Failed to reset cooldowns",
+        variant: "destructive",
+      });
+    },
+  });
+
+  // Update retry statuses when data changes
+  useEffect(() => {
+    if (retryStatusData) {
+      const newRetryStatuses = new Map<string, RetryStatus>();
+      retryStatusData.forEach(status => {
+        newRetryStatuses.set(status.website, {
+          state: status.state as 'idle' | 'cooldown' | 'blocked',
+          timeRemainingMs: status.timeRemainingMs,
+          nextRetryAt: status.nextRetryAt ? new Date(status.nextRetryAt) : undefined,
+          lastErrorType: status.lastErrorType
+        });
+      });
+      setRetryStatuses(newRetryStatuses);
+      
+      // Immediately update sourceProgress with new retry statuses
+      setSourceProgress(prev => 
+        prev.map(source => ({
+          ...source,
+          retryStatus: newRetryStatuses.get(source.website)
+        }))
+      );
+    }
+  }, [retryStatusData]);
 
   // Initialize sourceProgress with actual data from database
   useEffect(() => {
+    const allWebsites = ['reddit', 'twitter', 'youtube', 'stackoverflow', 'custom'];
+    
     if (websiteStats) {
-      const allWebsites = ['reddit', 'twitter', 'youtube', 'stackoverflow', 'custom'];
       const initialProgress = allWebsites.map(website => {
         const stat = websiteStats.find(ws => ws.website === website);
+        const retryStatus = retryStatuses.get(website);
         return {
           website,
           comments: stat?.count || 0,
           isActive: false,
           currentUrl: undefined,
+          retryStatus,
         };
       });
       setSourceProgress(initialProgress);
     } else {
-      // Fallback to default state if no data yet
-      setSourceProgress([
-        { website: 'reddit', comments: 0, isActive: false, currentUrl: undefined },
-        { website: 'twitter', comments: 0, isActive: false, currentUrl: undefined },
-        { website: 'youtube', comments: 0, isActive: false, currentUrl: undefined },
-        { website: 'stackoverflow', comments: 0, isActive: false, currentUrl: undefined },
-        { website: 'custom', comments: 0, isActive: false, currentUrl: undefined },
-      ]);
+      // Fallback to default state if no data yet - include retry status
+      const defaultProgress = allWebsites.map(website => {
+        const retryStatus = retryStatuses.get(website);
+        return {
+          website,
+          comments: 0,
+          isActive: false,
+          currentUrl: undefined,
+          retryStatus,
+        };
+      });
+      setSourceProgress(defaultProgress);
     }
-  }, [websiteStats]);
+  }, [websiteStats, retryStatuses]);
 
   // Get actual session start time from stats
   useEffect(() => {
@@ -238,6 +316,30 @@ export default function CrawlingProgress({ sessionId }: CrawlingProgressProps) {
           prev.map(source => ({ ...source, isActive: false, currentUrl: undefined }))
         );
       }
+      
+      if (message.type === 'retry_status') {
+        // Update retry statuses from WebSocket
+        if (message.data.cooldowns) {
+          const newRetryStatuses = new Map<string, RetryStatus>();
+          message.data.cooldowns.forEach((cooldown: any) => {
+            newRetryStatuses.set(cooldown.website, {
+              state: cooldown.state,
+              timeRemainingMs: cooldown.timeRemainingMs,
+              nextRetryAt: cooldown.nextRetryAt ? new Date(cooldown.nextRetryAt) : undefined,
+              lastErrorType: cooldown.lastErrorType
+            });
+          });
+          setRetryStatuses(newRetryStatuses);
+          
+          // Update source progress with new retry statuses
+          setSourceProgress(prev => 
+            prev.map(source => ({
+              ...source,
+              retryStatus: newRetryStatuses.get(source.website)
+            }))
+          );
+        }
+      }
     }
   }, [lastMessage, refetch, startTime]);
 
@@ -250,6 +352,19 @@ export default function CrawlingProgress({ sessionId }: CrawlingProgressProps) {
       return `${hours}h ${minutes}m ${secs}s`;
     }
     return `${minutes}m ${secs}s`;
+  };
+
+  const formatCountdown = (milliseconds: number) => {
+    if (milliseconds <= 0) return '0s';
+    
+    const totalSeconds = Math.ceil(milliseconds / 1000);
+    const minutes = Math.floor(totalSeconds / 60);
+    const seconds = totalSeconds % 60;
+    
+    if (minutes > 0) {
+      return `${minutes}m ${seconds}s`;
+    }
+    return `${seconds}s`;
   };
 
   const getSourceIcon = (website: string) => {
@@ -529,8 +644,18 @@ export default function CrawlingProgress({ sessionId }: CrawlingProgressProps) {
                       )}
                     </div>
                     
-                    <div className="text-xs text-muted-foreground">
-                      {source.comments} comments
+                    <div className="flex items-center gap-x-2">
+                      <div className="text-xs text-muted-foreground">
+                        {source.comments} comments
+                      </div>
+                      {source.retryStatus && source.retryStatus.state !== 'idle' && (
+                        <div className="flex items-center gap-x-1 px-2 py-1 bg-orange-100 dark:bg-orange-900/20 rounded">
+                          <Clock className="w-3 h-3 text-orange-500" />
+                          <span className="text-xs text-orange-600 font-mono">
+                            {formatCountdown(source.retryStatus.timeRemainingMs)}
+                          </span>
+                        </div>
+                      )}
                     </div>
                   </div>
                 ))}
@@ -575,6 +700,22 @@ export default function CrawlingProgress({ sessionId }: CrawlingProgressProps) {
         )}
 
         <div className="space-y-3">
+          <div className="flex items-center justify-between">
+            <h3 className="text-lg font-semibold">Source Progress</h3>
+            {Array.from(retryStatuses.values()).some(status => status.state !== 'idle') && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => resetCooldownsMutation.mutate()}
+                disabled={resetCooldownsMutation.isPending}
+                className="flex items-center gap-x-1"
+                data-testid="button-reset-cooldowns"
+              >
+                <RefreshCw className={`w-3 h-3 ${resetCooldownsMutation.isPending ? 'animate-spin' : ''}`} />
+                Reset Cooldowns
+              </Button>
+            )}
+          </div>
           {sourceProgress.map((source) => (
             <div 
               key={source.website}
@@ -601,6 +742,14 @@ export default function CrawlingProgress({ sessionId }: CrawlingProgressProps) {
                 <span className="text-sm text-muted-foreground">
                   {source.comments.toLocaleString()} comments
                 </span>
+                {source.retryStatus && source.retryStatus.state !== 'idle' && (
+                  <div className="flex items-center gap-x-1">
+                    <Clock className="w-3 h-3 text-orange-500" />
+                    <span className="text-xs text-orange-600 font-mono">
+                      {formatCountdown(source.retryStatus.timeRemainingMs)}
+                    </span>
+                  </div>
+                )}
                 {source.isActive && (
                   <div className="w-2 h-2 bg-chart-2 rounded-full animate-pulse-dot"></div>
                 )}
