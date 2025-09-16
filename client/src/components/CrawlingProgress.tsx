@@ -29,13 +29,13 @@ interface SourceProgress {
   isActive: boolean;
 }
 
+interface WebsiteStats {
+  website: string;
+  count: number;
+}
+
 export default function CrawlingProgress({ sessionId }: CrawlingProgressProps) {
-  const [sourceProgress, setSourceProgress] = useState<SourceProgress[]>([
-    { website: 'reddit', comments: 0, isActive: false },
-    { website: 'twitter', comments: 0, isActive: false },
-    { website: 'youtube', comments: 0, isActive: false },
-    { website: 'stackoverflow', comments: 0, isActive: false },
-  ]);
+  const [sourceProgress, setSourceProgress] = useState<SourceProgress[]>([]);
   const [startTime] = useState(new Date());
   const [duration, setDuration] = useState(0);
   const [progressHistory, setProgressHistory] = useState<Array<{time: string, comments: number, pages: number}>>([]);
@@ -49,7 +49,37 @@ export default function CrawlingProgress({ sessionId }: CrawlingProgressProps) {
     refetchInterval: 15000, // Reduced frequency since WebSocket handles real-time updates
   });
 
+  const { data: websiteStats } = useQuery<WebsiteStats[]>({
+    queryKey: ['/api/sessions', sessionId, 'website-stats'],
+    refetchInterval: 30000, // Less frequent updates since this changes less often
+  });
+
   const { lastMessage } = useWebSocket(`/ws?sessionId=${sessionId}`);
+
+  // Initialize sourceProgress with actual data from database
+  useEffect(() => {
+    if (websiteStats) {
+      const allWebsites = ['reddit', 'twitter', 'youtube', 'stackoverflow', 'custom'];
+      const initialProgress = allWebsites.map(website => {
+        const stat = websiteStats.find(ws => ws.website === website);
+        return {
+          website,
+          comments: stat?.count || 0,
+          isActive: false,
+        };
+      });
+      setSourceProgress(initialProgress);
+    } else {
+      // Fallback to default state if no data yet
+      setSourceProgress([
+        { website: 'reddit', comments: 0, isActive: false },
+        { website: 'twitter', comments: 0, isActive: false },
+        { website: 'youtube', comments: 0, isActive: false },
+        { website: 'stackoverflow', comments: 0, isActive: false },
+        { website: 'custom', comments: 0, isActive: false },
+      ]);
+    }
+  }, [websiteStats]);
 
   useEffect(() => {
     const timer = setInterval(() => {

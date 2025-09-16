@@ -157,6 +157,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // Website Statistics
+  app.get('/api/sessions/:id/website-stats', async (req, res) => {
+    try {
+      const websiteStats = await storage.getWebsiteStats(req.params.id);
+      res.json(websiteStats);
+    } catch (error) {
+      res.status(500).json({ error: 'Failed to fetch website statistics' });
+    }
+  });
+
   // Database management
   app.post('/api/sessions/:id/refresh', async (req, res) => {
     try {

@@ -49,6 +49,12 @@ export interface IStorage {
     uniqueSources: number;
     languages: string[];
   }>;
+
+  // Website Statistics
+  getWebsiteStats(sessionId: string): Promise<Array<{
+    website: string;
+    count: number;
+  }>>;
 }
 
 export class DatabaseStorage implements IStorage {
@@ -214,6 +220,23 @@ export class DatabaseStorage implements IStorage {
       uniqueSources: commentStats?.uniqueSources || 0,
       languages: commentStats?.languages || [],
     };
+  }
+
+  // Website Statistics
+  async getWebsiteStats(sessionId: string): Promise<Array<{
+    website: string;
+    count: number;
+  }>> {
+    const stats = await db
+      .select({
+        website: comments.website,
+        count: sql<number>`count(*)::int`,
+      })
+      .from(comments)
+      .where(eq(comments.sessionId, sessionId))
+      .groupBy(comments.website);
+    
+    return stats;
   }
 }
 
