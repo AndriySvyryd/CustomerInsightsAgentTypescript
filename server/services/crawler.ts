@@ -1,7 +1,7 @@
 import { Worker } from "worker_threads";
 import { storage } from "../storage";
 import { vectorDbService } from "./vectordb";
-import { openaiService } from "./openai";
+// Removed OpenAI dependency to eliminate LLM costs
 import { getTwitterExtractor } from "./twitter-extractor";
 import { getYoutubeExtractor } from "./youtube-extractor";
 import { StackOverflowExtractor } from "./stackoverflow-extractor";
@@ -73,17 +73,8 @@ export class CrawlerService {
     const { product, websites, customWebsites = [] } = session;
     const crawlItems: InsertCrawlQueue[] = [];
 
-    // Extract keywords from product for better search, with robust fallback
-    let keywords: string[] = [];
-    try {
-      keywords = await openaiService.extractKeywords(product);
-    } catch (error) {
-      console.warn('OpenAI keyword extraction failed, using enhanced fallback:', error instanceof Error ? error.message : String(error));
-      // Enhanced keyword extraction fallback
-      const productWords = product.toLowerCase().split(/\s+/).filter((word: string) => word.length > 2);
-      const commonTechTerms = ['app', 'api', 'framework', 'library', 'tool', 'platform', 'software', 'service', 'system'];
-      keywords = [...productWords, ...commonTechTerms.filter(term => product.toLowerCase().includes(term))];
-    }
+    // Extract keywords using cost-optimized text-based analysis
+    const keywords = this.extractKeywordsFromProduct(product);
     
     const searchTerms = [product, ...keywords].join(' ');
 
@@ -994,6 +985,100 @@ export class CrawlerService {
     }
 
     return comments;
+  }
+
+  /**
+   * Extract keywords from product name using sophisticated text-based analysis
+   * This replaces the OpenAI extractKeywords call to eliminate LLM costs
+   */
+  private extractKeywordsFromProduct(product: string): string[] {
+    console.log('🔤 Using cost-optimized text-based keyword extraction for crawler');
+    
+    const stopWords = new Set([
+      'the', 'and', 'or', 'but', 'in', 'on', 'at', 'to', 'for', 'of', 'with', 'by',
+      'a', 'an', 'is', 'are', 'was', 'were', 'be', 'been', 'being', 'have', 'has', 'had',
+      'will', 'would', 'could', 'should', 'may', 'might', 'can', 'do', 'does', 'did',
+      'this', 'that', 'these', 'those', 'i', 'you', 'he', 'she', 'it', 'we', 'they'
+    ]);
+
+    const productLower = product.toLowerCase();
+    const baseWords = productLower
+      .replace(/[^\w\s]/g, ' ')
+      .split(/\s+/)
+      .filter(word => word.length > 2 && !stopWords.has(word));
+
+    const keywords = new Set([...baseWords]);
+
+    // Crawler-specific keyword enhancement for better search results across platforms
+    const searchPatterns = {
+      // Platform-specific terms for better discoverability
+      social: ['social', 'community', 'platform', 'network', 'discussion', 'forum'],
+      tech: ['technology', 'software', 'app', 'application', 'tool', 'system', 'solution'],
+      development: ['development', 'programming', 'coding', 'dev', 'build', 'create'],
+      business: ['business', 'enterprise', 'commercial', 'professional', 'corporate'],
+      consumer: ['user', 'customer', 'consumer', 'public', 'personal', 'individual']
+    };
+
+    // Add contextual keywords based on product characteristics
+    for (const [category, terms] of Object.entries(searchPatterns)) {
+      const relevantTerms = terms.filter(term => productLower.includes(term));
+      if (relevantTerms.length > 0) {
+        // Add the found terms and a few related ones
+        relevantTerms.forEach(term => keywords.add(term));
+        terms.slice(0, 2).forEach(term => keywords.add(term));
+      }
+    }
+
+    // Technology and framework detection for better tech discussions
+    const techKeywords = [
+      'react', 'angular', 'vue', 'javascript', 'typescript', 'node', 'python', 'java',
+      'api', 'rest', 'graphql', 'database', 'sql', 'mongodb', 'firebase', 'aws',
+      'mobile', 'ios', 'android', 'web', 'frontend', 'backend', 'fullstack',
+      'ai', 'machine', 'learning', 'data', 'analytics', 'cloud', 'saas'
+    ];
+
+    techKeywords.forEach(tech => {
+      if (productLower.includes(tech)) {
+        keywords.add(tech);
+      }
+    });
+
+    // Add compound terms for more specific searches
+    if (baseWords.length > 1) {
+      for (let i = 0; i < baseWords.length - 1; i++) {
+        const compound = baseWords.slice(i, i + 2).join(' ');
+        if (compound.length > 4) {
+          keywords.add(compound);
+        }
+      }
+    }
+
+    // Add category modifiers to improve search relevance
+    const categoryModifiers = ['review', 'discussion', 'opinion', 'experience', 'feedback', 'comparison'];
+    categoryModifiers.forEach(modifier => keywords.add(modifier));
+
+    // Add version and release related terms if product appears versioned
+    if (/\d+(\.\d+)*/.test(product) || /v\d+/i.test(product)) {
+      ['version', 'release', 'update', 'new', 'latest'].forEach(term => keywords.add(term));
+    }
+
+    // Convert to array and limit for optimal search performance
+    const keywordArray = Array.from(keywords);
+    
+    // Prioritize longer, more specific terms
+    keywordArray.sort((a, b) => {
+      const aWords = a.split(' ').length;
+      const bWords = b.split(' ').length;
+      if (aWords !== bWords) return bWords - aWords;
+      return b.length - a.length;
+    });
+
+    // Limit to 15 keywords for optimal crawling performance
+    const finalKeywords = keywordArray.slice(0, 15);
+    
+    console.log(`🎯 Extracted ${finalKeywords.length} search keywords for "${product}":`, finalKeywords.slice(0, 6).join(', ') + '...');
+    
+    return finalKeywords;
   }
 }
 

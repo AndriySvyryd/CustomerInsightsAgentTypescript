@@ -864,7 +864,7 @@ export class YoutubeExtractor {
           const enrichedComments = videoComments.map(comment => ({
             ...comment,
             metadata: {
-              ...(comment.metadata || {}),
+              ...((comment.metadata && typeof comment.metadata === 'object') ? comment.metadata : {}),
               videoTitle: videoTitle,
               sourceType: 'youtube_api'
             }

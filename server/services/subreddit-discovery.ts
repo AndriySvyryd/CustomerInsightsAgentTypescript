@@ -57,25 +57,133 @@ export class SubredditDiscoveryService {
   }
 
   private extractKeywords(product: string): string[] {
-    // Remove common stop words and extract meaningful terms
-    const stopWords = new Set(['the', 'and', 'or', 'but', 'in', 'on', 'at', 'to', 'for', 'of', 'with', 'by']);
-    const words = product.toLowerCase()
+    console.log('🔤 Using cost-optimized text-based keyword extraction for subreddit discovery');
+    
+    // Enhanced stop words including more comprehensive list
+    const stopWords = new Set([
+      'the', 'and', 'or', 'but', 'in', 'on', 'at', 'to', 'for', 'of', 'with', 'by',
+      'a', 'an', 'is', 'are', 'was', 'were', 'be', 'been', 'being', 'have', 'has', 'had',
+      'will', 'would', 'could', 'should', 'may', 'might', 'can', 'do', 'does', 'did',
+      'this', 'that', 'these', 'those', 'i', 'you', 'he', 'she', 'it', 'we', 'they',
+      'my', 'your', 'his', 'her', 'its', 'our', 'their', 'me', 'him', 'us', 'them'
+    ]);
+
+    const productLower = product.toLowerCase();
+    
+    // Extract base words and filter stop words
+    const baseWords = productLower
       .replace(/[^\w\s]/g, ' ')
       .split(/\s+/)
       .filter(word => word.length > 2 && !stopWords.has(word));
 
-    // Add the full product name as a search term
-    const keywords = [product, ...words];
-    
-    // Add common tech-related terms if they appear in the product
-    const techTerms = ['app', 'software', 'tool', 'platform', 'service', 'api', 'framework'];
-    for (const term of techTerms) {
-      if (product.toLowerCase().includes(term) && !keywords.includes(term)) {
-        keywords.push(term);
+    // Start with the full product name and base words
+    const keywords = new Set([product, ...baseWords]);
+
+    // Industry-specific keyword patterns and mappings
+    const industryPatterns = {
+      // Programming/Development
+      programming: ['code', 'coding', 'development', 'dev', 'programming', 'software', 'developer'],
+      web: ['web', 'website', 'frontend', 'backend', 'fullstack', 'html', 'css', 'javascript'],
+      mobile: ['mobile', 'app', 'ios', 'android', 'smartphone', 'tablet'],
+      database: ['database', 'db', 'sql', 'nosql', 'data', 'storage'],
+      ai: ['ai', 'artificial', 'intelligence', 'machine', 'learning', 'neural', 'deep'],
+      
+      // Technology categories
+      cloud: ['cloud', 'aws', 'azure', 'google', 'serverless', 'kubernetes'],
+      security: ['security', 'encryption', 'auth', 'authentication', 'cybersecurity'],
+      gaming: ['game', 'gaming', 'unity', 'unreal', 'steam', 'console'],
+      
+      // Product categories
+      saas: ['saas', 'service', 'platform', 'solution', 'business'],
+      ecommerce: ['ecommerce', 'shop', 'store', 'marketplace', 'commerce', 'retail'],
+      social: ['social', 'network', 'community', 'chat', 'messaging'],
+      productivity: ['productivity', 'tool', 'utility', 'workflow', 'automation']
+    };
+
+    // Add relevant industry terms based on product content
+    for (const [category, terms] of Object.entries(industryPatterns)) {
+      for (const term of terms) {
+        if (productLower.includes(term)) {
+          // Add the specific term and related category terms
+          keywords.add(term);
+          // Add a few related terms from the same category
+          terms.slice(0, 3).forEach(relatedTerm => keywords.add(relatedTerm));
+          break; // Only add once per category to avoid duplication
+        }
       }
     }
 
-    return keywords.slice(0, 8); // Limit to avoid too many requests
+    // Extract compound phrases (2-3 word combinations)
+    const words = baseWords;
+    for (let i = 0; i < words.length - 1; i++) {
+      const phrase = words.slice(i, i + 2).join(' ');
+      if (phrase.length > 5) { // Only meaningful phrases
+        keywords.add(phrase);
+      }
+      
+      // 3-word phrases for very specific products
+      if (i < words.length - 2) {
+        const longPhrase = words.slice(i, i + 3).join(' ');
+        if (longPhrase.length > 8 && longPhrase.length < 25) {
+          keywords.add(longPhrase);
+        }
+      }
+    }
+
+    // Technology brand and framework detection
+    const techBrands = [
+      'react', 'angular', 'vue', 'node', 'python', 'java', 'javascript', 'typescript',
+      'docker', 'kubernetes', 'aws', 'azure', 'firebase', 'mongodb', 'postgresql',
+      'stripe', 'paypal', 'oauth', 'api', 'rest', 'graphql', 'git', 'github',
+      'linux', 'windows', 'mac', 'ios', 'android', 'swift', 'kotlin', 'flutter',
+      'tensorflow', 'pytorch', 'opencv', 'pandas', 'numpy', 'scikit'
+    ];
+
+    techBrands.forEach(brand => {
+      if (productLower.includes(brand)) {
+        keywords.add(brand);
+      }
+    });
+
+    // Add version-related terms if product seems to be versioned
+    if (/\d+(\.\d+)*/.test(product)) {
+      keywords.add('version');
+      keywords.add('update');
+      keywords.add('release');
+    }
+
+    // Add category-specific suffixes and prefixes
+    const categoryTerms = ['app', 'tool', 'software', 'platform', 'service', 'api', 'framework', 'library', 'plugin', 'extension'];
+    categoryTerms.forEach(term => {
+      if (productLower.includes(term)) {
+        keywords.add(term);
+      }
+    });
+
+    // Convert back to array and prioritize
+    let keywordArray = Array.from(keywords);
+    
+    // Prioritize keywords by relevance (longer/more specific terms first, then shorter)
+    keywordArray.sort((a, b) => {
+      // Product name gets highest priority
+      if (a === product) return -1;
+      if (b === product) return 1;
+      
+      // Multi-word phrases get higher priority than single words
+      const aWords = a.split(' ').length;
+      const bWords = b.split(' ').length;
+      if (aWords !== bWords) return bWords - aWords;
+      
+      // Longer words generally more specific
+      return b.length - a.length;
+    });
+
+    // Limit to top 12 keywords for better search coverage while avoiding rate limits
+    const finalKeywords = keywordArray.slice(0, 12);
+    
+    console.log(`🎯 Extracted ${finalKeywords.length} keywords for "${product}":`, finalKeywords.slice(0, 5).join(', ') + '...');
+    
+    return finalKeywords;
   }
 
   private async searchSubredditsByKeyword(keyword: string): Promise<SubredditInfo[]> {
