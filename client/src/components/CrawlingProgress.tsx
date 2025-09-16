@@ -36,9 +36,9 @@ interface WebsiteStats {
 
 export default function CrawlingProgress({ sessionId }: CrawlingProgressProps) {
   const [sourceProgress, setSourceProgress] = useState<SourceProgress[]>([]);
-  const [startTime] = useState(new Date());
+  const [startTime, setStartTime] = useState<Date | null>(null);
   const [duration, setDuration] = useState(0);
-  const [progressHistory, setProgressHistory] = useState<Array<{time: string, comments: number, pages: number}>>([]);
+  const [progressHistory, setProgressHistory] = useState<Array<{time: string, comments: number, pages: number, timestamp?: number}>>([]);
   const [crawlingRate, setCrawlingRate] = useState(0);
   const [currentlyProcessing, setCurrentlyProcessing] = useState<string>('');
   const [successfulUrls, setSuccessfulUrls] = useState<string[]>([]);
@@ -81,12 +81,37 @@ export default function CrawlingProgress({ sessionId }: CrawlingProgressProps) {
     }
   }, [websiteStats]);
 
+  // Get actual session start time from stats
   useEffect(() => {
-    const timer = setInterval(() => {
-      setDuration(Math.floor((Date.now() - startTime.getTime()) / 1000));
-    }, 1000);
+    if (stats && !startTime) {
+      // Use session creation time as the actual start time
+      // For now, we'll estimate it based on the current time minus a reasonable duration
+      // In a real implementation, you'd store this in the session data
+      const estimatedStartTime = new Date(Date.now() - (duration * 1000));
+      setStartTime(estimatedStartTime);
+    }
+  }, [stats, startTime, duration]);
 
-    return () => clearInterval(timer);
+  // Timer that stops when crawling is complete
+  useEffect(() => {
+    if (!startTime) return;
+    
+    const isActive = stats ? stats.crawlProgress.percentage < 100 : false;
+    
+    if (isActive) {
+      const timer = setInterval(() => {
+        setDuration(Math.floor((Date.now() - startTime.getTime()) / 1000));
+      }, 1000);
+      return () => clearInterval(timer);
+    }
+    // Timer stops when crawling is complete
+  }, [startTime, stats]);
+
+  // Set initial start time when component mounts
+  useEffect(() => {
+    if (!startTime) {
+      setStartTime(new Date());
+    }
   }, [startTime]);
 
   useEffect(() => {
@@ -133,12 +158,14 @@ export default function CrawlingProgress({ sessionId }: CrawlingProgressProps) {
             if (newHistory.length >= 2) {
               const current = newHistory[newHistory.length - 1];
               const previous = newHistory[newHistory.length - 2];
-              const timeDiffMinutes = (current.timestamp - previous.timestamp) / 1000 / 60;
-              const commentsDiff = current.comments - previous.comments;
-              if (timeDiffMinutes > 0) {
-                setCrawlingRate(Math.round(commentsDiff / timeDiffMinutes));
+              if (current.timestamp && previous.timestamp) {
+                const timeDiffMinutes = (current.timestamp - previous.timestamp) / 1000 / 60;
+                const commentsDiff = current.comments - previous.comments;
+                if (timeDiffMinutes > 0) {
+                  setCrawlingRate(Math.round(commentsDiff / timeDiffMinutes));
+                }
               }
-            } else {
+            } else if (startTime) {
               // Fallback: total comments divided by elapsed time
               const timeDiff = (timestamp - startTime.getTime()) / 1000 / 60;
               setCrawlingRate(Math.round(message.data.totalComments / Math.max(timeDiff, 1)));
@@ -225,9 +252,21 @@ export default function CrawlingProgress({ sessionId }: CrawlingProgressProps) {
               {isActive ? 'Crawling Progress' : 'Crawling Complete'}
             </CardTitle>
           </div>
-          <div className="flex items-center gap-x-2 text-sm text-muted-foreground">
-            <Clock className="w-4 h-4" />
-            <span data-testid="text-duration">{formatDuration(duration)}</span>
+          <div className="flex flex-col items-end gap-y-1 text-sm text-muted-foreground">
+            <div className="flex items-center gap-x-2">
+              <Clock className="w-4 h-4" />
+              <span data-testid="text-duration">{formatDuration(duration)}</span>
+            </div>
+            {startTime && (
+              <div className="text-xs">
+                Started: {startTime.toLocaleTimeString()}
+              </div>
+            )}
+            {!isActive && startTime && (
+              <div className="text-xs text-chart-2">
+                Completed: {new Date(startTime.getTime() + duration * 1000).toLocaleTimeString()}
+              </div>
+            )}
           </div>
         </div>
       </CardHeader>
