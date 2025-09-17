@@ -180,7 +180,9 @@ export class CrawlerService {
     // Extract keywords using cost-optimized text-based analysis
     const keywords = this.extractKeywordsFromProduct(product);
     
-    const searchTerms = [product, ...keywords].join(' ');
+    // Parse synonyms from product input and include all in search terms
+    const synonyms = product.split(',').map((synonym: string) => synonym.trim()).filter((synonym: string) => synonym.length > 0);
+    const searchTerms = [...synonyms, ...keywords].join(' ');
 
     for (const website of websites) {
       switch (website) {
@@ -1104,7 +1106,8 @@ export class CrawlerService {
   }
 
   /**
-   * Extract keywords from product name using sophisticated text-based analysis
+   * Extract keywords from product name(s) using sophisticated text-based analysis
+   * Supports comma-separated synonyms for comprehensive coverage
    * This replaces the OpenAI extractKeywords call to eliminate LLM costs
    */
   private extractKeywordsFromProduct(product: string): string[] {
@@ -1117,13 +1120,23 @@ export class CrawlerService {
       'this', 'that', 'these', 'those', 'i', 'you', 'he', 'she', 'it', 'we', 'they'
     ]);
 
-    const productLower = product.toLowerCase();
-    const baseWords = productLower
-      .replace(/[^\w\s]/g, ' ')
-      .split(/\s+/)
-      .filter(word => word.length > 2 && !stopWords.has(word));
-
-    const keywords = new Set([...baseWords]);
+    // Split by commas to handle synonyms and process each separately
+    const synonyms = product.split(',').map(synonym => synonym.trim()).filter(synonym => synonym.length > 0);
+    const keywords = new Set<string>();
+    
+    // Add all synonyms as potential search terms
+    synonyms.forEach((synonym: string) => {
+      keywords.add(synonym.toLowerCase());
+      
+      // Extract individual words from each synonym
+      const synonymLower = synonym.toLowerCase();
+      const baseWords = synonymLower
+        .replace(/[^\w\s]/g, ' ')
+        .split(/\s+/)
+        .filter(word => word.length > 2 && !stopWords.has(word));
+      
+      baseWords.forEach(word => keywords.add(word));
+    });
 
     // Crawler-specific keyword enhancement for better search results across platforms
     const searchPatterns = {
@@ -1135,9 +1148,10 @@ export class CrawlerService {
       consumer: ['user', 'customer', 'consumer', 'public', 'personal', 'individual']
     };
 
-    // Add contextual keywords based on product characteristics
+    // Add contextual keywords based on all synonym characteristics
+    const allSynonymsText = synonyms.join(' ').toLowerCase();
     for (const [category, terms] of Object.entries(searchPatterns)) {
-      const relevantTerms = terms.filter(term => productLower.includes(term));
+      const relevantTerms = terms.filter(term => allSynonymsText.includes(term));
       if (relevantTerms.length > 0) {
         // Add the found terms and a few related ones
         relevantTerms.forEach(term => keywords.add(term));
@@ -1154,27 +1168,34 @@ export class CrawlerService {
     ];
 
     techKeywords.forEach(tech => {
-      if (productLower.includes(tech)) {
+      if (allSynonymsText.includes(tech)) {
         keywords.add(tech);
       }
     });
 
-    // Add compound terms for more specific searches
-    if (baseWords.length > 1) {
-      for (let i = 0; i < baseWords.length - 1; i++) {
-        const compound = baseWords.slice(i, i + 2).join(' ');
-        if (compound.length > 4) {
-          keywords.add(compound);
+    // Add compound terms for more specific searches from all synonyms
+    synonyms.forEach((synonym: string) => {
+      const baseWords = synonym.toLowerCase()
+        .replace(/[^\w\s]/g, ' ')
+        .split(/\s+/)
+        .filter(word => word.length > 2 && !stopWords.has(word));
+        
+      if (baseWords.length > 1) {
+        for (let i = 0; i < baseWords.length - 1; i++) {
+          const compound = baseWords.slice(i, i + 2).join(' ');
+          if (compound.length > 4) {
+            keywords.add(compound);
+          }
         }
       }
-    }
+    });
 
     // Add category modifiers to improve search relevance
     const categoryModifiers = ['review', 'discussion', 'opinion', 'experience', 'feedback', 'comparison'];
     categoryModifiers.forEach(modifier => keywords.add(modifier));
 
-    // Add version and release related terms if product appears versioned
-    if (/\d+(\.\d+)*/.test(product) || /v\d+/i.test(product)) {
+    // Add version and release related terms if any synonym appears versioned
+    if (synonyms.some(synonym => /\d+(\.\d+)*/.test(synonym) || /v\d+/i.test(synonym))) {
       ['version', 'release', 'update', 'new', 'latest'].forEach(term => keywords.add(term));
     }
 

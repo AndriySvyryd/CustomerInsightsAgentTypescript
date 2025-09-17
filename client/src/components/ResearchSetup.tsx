@@ -289,11 +289,14 @@ export default function ResearchSetup({ onSessionCreated, onCancel }: ResearchSe
                   <FormLabel>Product/Feature</FormLabel>
                   <FormControl>
                     <Input 
-                      placeholder="e.g., iPhone 15 Pro camera" 
+                      placeholder="e.g., iPhone 15 Pro camera, Apple iPhone 15, iPhone Pro" 
                       {...field}
                       data-testid="input-product"
                     />
                   </FormControl>
+                  <div className="text-sm text-muted-foreground">
+                    Enter product name and synonyms separated by commas. Each term will be used to find relevant discussions.
+                  </div>
                   <FormMessage />
                 </FormItem>
               )}
