@@ -120,7 +120,7 @@ export class VectorDbService {
       // Generate answer using OpenAI with retry mechanism for length issues
       let currentSelectedComments = selectedComments;
       let attempts = 0;
-      const maxAttempts = 3;
+      const maxAttempts = 5;
       let result;
 
       while (attempts < maxAttempts) {
