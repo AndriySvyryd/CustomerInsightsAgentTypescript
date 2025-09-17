@@ -1,5 +1,5 @@
 import { useQuery, useMutation } from "@tanstack/react-query";
-import { RotateCw, Database, Clock, TrendingUp, AlertCircle, CheckCircle, Activity, Users, Globe, ExternalLink, RefreshCw } from "lucide-react";
+import { RotateCw, Database, Clock, TrendingUp, AlertCircle, CheckCircle, Activity, Users, Globe, ExternalLink, RefreshCw, MessageSquare, Video, HelpCircle } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
@@ -158,6 +158,10 @@ export default function CrawlingProgress({ sessionId }: CrawlingProgressProps) {
     product: string;
     status: string;
     timeframe: string;
+    customWebsites?: string[];
+    metadata?: {
+      customDomains?: string[];
+    };
   }>({
     queryKey: ['/api/sessions', sessionId],
     refetchInterval: 60000, // Session data doesn't change during crawling
@@ -226,7 +230,12 @@ export default function CrawlingProgress({ sessionId }: CrawlingProgressProps) {
   // Initialize sourceProgress with actual data from database, filtered by selected websites
   useEffect(() => {
     // Only show progress for websites that were actually selected in this session
-    const selectedWebsites = session?.websites || [];
+    let selectedWebsites = session?.websites || [];
+    
+    // Include 'custom' if session has customWebsites
+    if (session?.customWebsites && session.customWebsites.length > 0) {
+      selectedWebsites = [...selectedWebsites, 'custom'];
+    }
     
     if (selectedWebsites.length > 0) {
       if (websiteStats) {
@@ -260,7 +269,7 @@ export default function CrawlingProgress({ sessionId }: CrawlingProgressProps) {
       // If no session data yet, keep sourceProgress empty
       setSourceProgress([]);
     }
-  }, [websiteStats, retryStatuses, session?.websites]);
+  }, [websiteStats, retryStatuses, session?.websites, session?.customWebsites, session?.metadata?.customDomains]);
 
   // Get actual session start time from stats
   useEffect(() => {
@@ -473,11 +482,12 @@ export default function CrawlingProgress({ sessionId }: CrawlingProgressProps) {
 
   const getSourceIcon = (website: string) => {
     switch (website) {
-      case 'reddit': return 'fab fa-reddit';
-      case 'twitter': return 'fab fa-x-twitter';
-      case 'youtube': return 'fab fa-youtube';
-      case 'stackoverflow': return 'fab fa-stack-overflow';
-      default: return 'fas fa-globe';
+      case 'reddit': return MessageSquare;
+      case 'twitter': return MessageSquare;
+      case 'youtube': return Video;
+      case 'stackoverflow': return HelpCircle;
+      case 'custom': return Globe;
+      default: return Globe;
     }
   };
 
@@ -487,6 +497,7 @@ export default function CrawlingProgress({ sessionId }: CrawlingProgressProps) {
       case 'twitter': return 'X (Twitter)';
       case 'youtube': return 'YouTube';
       case 'stackoverflow': return 'Stack Overflow';
+      case 'custom': return 'Custom Websites';
       default: return website;
     }
   };
@@ -731,7 +742,11 @@ export default function CrawlingProgress({ sessionId }: CrawlingProgressProps) {
                   >
                     <div className="flex items-center gap-x-2 min-w-0 flex-1">
                       <div className="flex items-center gap-x-2">
-                        <i className={`${getSourceIcon(source.website)} text-sm`} />
+                        {source.website === 'custom' ? (
+                          <Globe className="w-4 h-4 text-chart-1" />
+                        ) : (
+                          <i className={`${getSourceIcon(source.website)} text-sm`} />
+                        )}
                         <span className="text-sm font-medium text-foreground">
                           {getSourceName(source.website)}
                         </span>
@@ -835,7 +850,11 @@ export default function CrawlingProgress({ sessionId }: CrawlingProgressProps) {
                 >
                   <div className="flex items-start justify-between">
                     <div className="flex items-center gap-x-3">
-                      <i className={`${getSourceIcon(rateLimitStatus.website)} text-sm`}></i>
+                      {rateLimitStatus.website === 'custom' ? (
+                        <Globe className="w-4 h-4 text-chart-1" />
+                      ) : (
+                        <i className={`${getSourceIcon(rateLimitStatus.website)} text-sm`}></i>
+                      )}
                       <div>
                         <div className="flex items-center gap-x-2">
                           <span className="text-sm font-medium">
@@ -958,18 +977,26 @@ export default function CrawlingProgress({ sessionId }: CrawlingProgressProps) {
               data-testid={`progress-${source.website}`}
             >
               <div className="flex items-center gap-x-3">
-                <i className={`${getSourceIcon(source.website)} text-chart-1`}></i>
+                {(() => {
+                  const IconComponent = getSourceIcon(source.website);
+                  return <IconComponent className="w-4 h-4 text-chart-1" />;
+                })()}
                 <div>
                   <span className="text-sm font-medium text-foreground">
                     {getSourceName(source.website)}
                   </span>
                   <div className="text-xs text-muted-foreground">
-                    {source.website === 'reddit' && selectedSubreddits && selectedSubreddits.length > 0 
-                      ? selectedSubreddits.slice(0, 3).map(sr => `r/${sr.subredditName}`).join(', ') + (selectedSubreddits.length > 3 ? ` +${selectedSubreddits.length - 3} more` : '')
-                      : source.website === 'reddit' && 'No subreddits selected'}
-                    {source.website === 'twitter' && '@mentions, #hashtags'}
-                    {source.website === 'youtube' && 'Tech review channels'}
-                    {source.website === 'stackoverflow' && 'Q&A discussions'}
+                    <span data-testid={`source-description-${source.website}`}>
+                      {source.website === 'reddit' && selectedSubreddits && selectedSubreddits.length > 0 
+                        ? selectedSubreddits.slice(0, 3).map(sr => `r/${sr.subredditName}`).join(', ') + (selectedSubreddits.length > 3 ? ` +${selectedSubreddits.length - 3} more` : '')
+                        : source.website === 'reddit' && 'No subreddits selected'}
+                      {source.website === 'twitter' && '@mentions, #hashtags'}
+                      {source.website === 'youtube' && 'Tech review channels'}
+                      {source.website === 'stackoverflow' && 'Q&A discussions'}
+                      {source.website === 'custom' && session?.metadata?.customDomains && session.metadata.customDomains.length > 0
+                        ? session.metadata.customDomains.slice(0, 3).join(', ') + (session.metadata.customDomains.length > 3 ? ` +${session.metadata.customDomains.length - 3} more` : '')
+                        : source.website === 'custom' && 'No custom domains configured'}
+                    </span>
                   </div>
                 </div>
               </div>
