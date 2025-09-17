@@ -573,22 +573,48 @@ export class CrawlerService {
   // Web crawling methods
   private async crawlUrl(url: string, website: string, sessionId: string): Promise<any[]> {
     try {
-      const response = await fetch(url, {
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36',
-          'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
-          'Accept-Language': 'en-US,en;q=0.5',
-          'Accept-Encoding': 'gzip, deflate',
-          'Connection': 'keep-alive',
-          'Upgrade-Insecure-Requests': '1',
-        },
-      });
-
-      if (!response.ok) {
-        if (website === 'reddit' && response.status === 403) {
+      let response: Response;
+      
+      // Handle Reddit specifically with OAuth authentication
+      if (website === 'reddit') {
+        const { redditAuth } = await import('./reddit-auth');
+        
+        try {
+          console.log('[Reddit Extractor] Using OAuth authentication for Reddit API');
+          response = await redditAuth.makeAuthenticatedRequest(url);
+          
+          if (!response.ok) {
+            if (response.status === 403) {
+              throw new Error('Reddit API access denied. OAuth authentication may have failed or credentials may be invalid.');
+            } else if (response.status === 429) {
+              throw new Error('Reddit API rate limit exceeded. The request will be retried automatically.');
+            } else {
+              throw new Error(`Reddit API error: HTTP ${response.status}`);
+            }
+          }
+          
+          console.log('[Reddit Extractor] Successfully received authenticated JSON response');
+          
+        } catch (error) {
+          console.error('[Reddit Extractor] OAuth authentication failed:', error);
           throw new Error(`Reddit API access denied (HTTP 403). This may be due to rate limiting or authentication requirements. The app will continue with other data sources.`);
         }
-        throw new Error(`HTTP ${response.status}`);
+      } else {
+        // For other websites, use standard fetch
+        response = await fetch(url, {
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36',
+            'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
+            'Accept-Language': 'en-US,en;q=0.5',
+            'Accept-Encoding': 'gzip, deflate',
+            'Connection': 'keep-alive',
+            'Upgrade-Insecure-Requests': '1',
+          },
+        });
+
+        if (!response.ok) {
+          throw new Error(`HTTP ${response.status}`);
+        }
       }
 
       const contentType = response.headers.get('content-type') || '';

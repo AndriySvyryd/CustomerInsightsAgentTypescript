@@ -64,56 +64,48 @@ async function crawlUrl(url: string, website: string, sessionId: string): Promis
   try {
     console.log(`[Crawler] Starting crawl for ${website}: ${url}`);
     
-    const response = await fetch(url, {
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (compatible; CustomerInsightsBot/1.0)',
-        ...(website === 'reddit' && { 'Accept': 'application/json' })
-      },
-    });
-
-    if (!response.ok) {
-      throw new Error(`HTTP ${response.status}`);
-    }
-
-    const contentType = response.headers.get('content-type') || '';
-    console.log(`[Crawler] Content-Type for ${website}: ${contentType}`);
-    
+    let response: Response;
     let content: string;
     let isJson = false;
     
-    // Handle Reddit specifically - ensure we get JSON
+    // Handle Reddit specifically with OAuth authentication
     if (website === 'reddit') {
-      if (contentType.includes('application/json')) {
+      const { redditAuth } = await import('../services/reddit-auth');
+      
+      try {
+        console.log('[Reddit Extractor] Using OAuth authentication for Reddit API');
+        response = await redditAuth.makeAuthenticatedRequest(url);
+        
+        if (!response.ok) {
+          if (response.status === 403) {
+            throw new Error('Reddit API access denied. OAuth authentication may have failed or credentials may be invalid.');
+          } else if (response.status === 429) {
+            throw new Error('Reddit API rate limit exceeded. The request will be retried automatically.');
+          } else {
+            throw new Error(`Reddit API error: HTTP ${response.status}`);
+          }
+        }
+        
         content = await response.text();
         isJson = true;
-        console.log('[Reddit Extractor] Received JSON response');
-      } else {
-        // Transform URL to JSON API endpoint and retry
-        let jsonUrl = url;
-        if (!url.endsWith('.json')) {
-          jsonUrl = url.endsWith('/') ? `${url.slice(0, -1)}.json` : `${url}.json`;
-        }
+        console.log('[Reddit Extractor] Successfully received authenticated JSON response');
         
-        console.log(`[Reddit Extractor] Received HTML, retrying with JSON API: ${jsonUrl}`);
-        
-        const jsonResponse = await fetch(jsonUrl, {
-          headers: {
-            'User-Agent': 'Mozilla/5.0 (compatible; CustomerInsightsBot/1.0)',
-            'Accept': 'application/json'
-          },
-        });
-        
-        if (!jsonResponse.ok) {
-          throw new Error(`JSON API request failed: HTTP ${jsonResponse.status}`);
-        }
-        
-        const jsonContentType = jsonResponse.headers.get('content-type') || '';
-        console.log(`[Reddit Extractor] JSON API Content-Type: ${jsonContentType}`);
-        
-        content = await jsonResponse.text();
-        isJson = true;
+      } catch (error) {
+        console.error('[Reddit Extractor] OAuth authentication failed:', error);
+        throw new Error(`Reddit API access denied (HTTP 403). This may be due to rate limiting or authentication requirements. The app will continue with other data sources.`);
       }
     } else {
+      // For other websites, use standard fetch
+      response = await fetch(url, {
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (compatible; CustomerInsightsBot/1.0)',
+        },
+      });
+
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+
       content = await response.text();
     }
 
