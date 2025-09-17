@@ -111,9 +111,49 @@ General Guidelines:
   }
 
   async detectLanguage(text: string): Promise<string> {
+    // Heuristic-based language detection (no LLM costs)
+    const sample = text.slice(0, 300).toLowerCase();
+    
+    // Check for non-Latin scripts first
+    if (/[\u4e00-\u9fff]/.test(sample)) return 'zh'; // Chinese
+    if (/[\u3040-\u309f\u30a0-\u30ff]/.test(sample)) return 'ja'; // Japanese
+    if (/[\u0400-\u04ff]/.test(sample)) return 'ru'; // Cyrillic (Russian)
+    if (/[\u0590-\u05ff]/.test(sample)) return 'he'; // Hebrew
+    if (/[\u0600-\u06ff]/.test(sample)) return 'ar'; // Arabic
+    if (/[\u0900-\u097f]/.test(sample)) return 'hi'; // Hindi
+    
+    // Check for common Spanish patterns
+    if (/\b(el|la|es|en|con|de|que|para|una?|los|las|del|por|pero|más|como|muy|está|tiene|años|día|porque|él|también)\b/.test(sample)) {
+      return 'es';
+    }
+    
+    // Check for common French patterns  
+    if (/\b(le|la|les|de|des|du|que|et|est|dans|pour|avec|sur|être|avoir|ce|cette|mais|plus|tout|comme|très|nous|vous|ils|elles|où|être)\b/.test(sample)) {
+      return 'fr';
+    }
+    
+    // Check for common German patterns
+    if (/\b(der|die|das|und|ist|in|zu|den|von|für|mit|auf|ein|eine|dass|sich|nicht|wird|auch|nach|über|nur|werden|kann)\b/.test(sample)) {
+      return 'de';
+    }
+    
+    // Check for common Portuguese patterns
+    if (/\b(o|a|os|as|de|que|e|em|para|com|uma?|não|do|da|dos|das|por|mais|como|muito|ser|ter|este|esta|anos|dia|ele|ela)\b/.test(sample)) {
+      return 'pt';
+    }
+    
+    // Check for common Italian patterns
+    if (/\b(il|la|le|di|che|e|in|per|con|un|una|del|della|delle|dei|più|come|molto|essere|avere|questo|questa|anni|giorno|lui|lei)\b/.test(sample)) {
+      return 'it';
+    }
+    
+    // Default to English for Latin script content
+    return 'en';
+    
+    /* Commented out LLM-based detection for maximum cost reduction
     try {
       const response = await openai.chat.completions.create({
-        model: "gpt-4o-mini", // Much cheaper than gpt-5-mini for simple language detection tasks
+        model: "gpt-4o-mini",
         messages: [
           {
             role: "system",
@@ -121,7 +161,7 @@ General Guidelines:
           },
           {
             role: "user",
-            content: text.slice(0, 200) // Only use first 200 chars for efficiency
+            content: text.slice(0, 200)
           }
         ],
       });
@@ -132,6 +172,7 @@ General Guidelines:
       console.error('Error detecting language:', error);
       return 'en';
     }
+    */
   }
 }
 
