@@ -66,7 +66,7 @@ General Guidelines:
             content: `Question: ${question}\n\nCustomer feedback context:\n${contextText}`,
           },
         ],
-        max_tokens: 1000,
+        max_completion_tokens: 1000,
         temperature: 0.3,
       });
 
@@ -94,7 +94,7 @@ General Guidelines:
           {
             role: "system",
             content:
-              "Extract 5-10 relevant keywords and phrases from the given text for search purposes. Return as a JSON array of strings.",
+              "Extract 5-10 relevant keywords, phrases and synonyms from the given text for search purposes. Return as a JSON array of strings.",
           },
           {
             role: "user",
@@ -132,20 +132,23 @@ General Guidelines:
         messages: [
           {
             role: "system",
-            content: "Detect the language of the given text and return only the ISO 639-1 language code (e.g., 'en' for English, 'es' for Spanish, etc.)."
+            content:
+              "Detect the language of the given text and return only the ISO 639-1 language code (e.g., 'en' for English, 'es' for Spanish, etc.).",
           },
           {
             role: "user",
-            content: text.slice(0, 200)
-          }
+            content: text.slice(0, 200),
+          },
         ],
       });
 
-      const langCode = response.choices[0].message.content?.trim().toLowerCase();
-      return langCode && langCode.length === 2 ? langCode : 'en';
+      const langCode = response.choices[0].message.content
+        ?.trim()
+        .toLowerCase();
+      return langCode && langCode.length === 2 ? langCode : "en";
     } catch (error) {
-      console.error('Error detecting language:', error);
-      return 'en';
+      console.error("Error detecting language:", error);
+      return "en";
     }
   }
 }
