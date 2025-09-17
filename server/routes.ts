@@ -152,6 +152,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const stats = await storage.getSessionStats(req.params.id);
       const crawlStats = await storage.getCrawlStats(req.params.id);
+      const embeddingStats = await storage.getEmbeddingStats(req.params.id);
+      
+      // Calculate overall progress considering both crawling and embedding steps
+      const crawlWeight = 0.7; // 70% for crawling
+      const embeddingWeight = 0.3; // 30% for embedding generation
+      
+      const crawlPercentage = crawlStats.total > 0 ? (crawlStats.processed / crawlStats.total) * 100 : 0;
+      const embeddingPercentage = embeddingStats.total > 0 ? (embeddingStats.processed / embeddingStats.total) * 100 : 0;
+      
+      // Overall progress: weighted average of crawl and embedding progress
+      const overallPercentage = Math.round((crawlPercentage * crawlWeight) + (embeddingPercentage * embeddingWeight));
       
       res.json({
         ...stats,
@@ -159,7 +170,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
           total: crawlStats.total,
           processed: crawlStats.processed,
           failed: crawlStats.failed,
-          percentage: crawlStats.total > 0 ? Math.round((crawlStats.processed / crawlStats.total) * 100) : 0
+          percentage: overallPercentage
+        },
+        embeddingProgress: {
+          total: embeddingStats.total,
+          processed: embeddingStats.processed,
+          failed: embeddingStats.failed,
+          percentage: embeddingStats.total > 0 ? Math.round(embeddingPercentage) : 0
         }
       });
     } catch (error) {

@@ -24,6 +24,12 @@ interface CrawlStats {
     failed: number;
     percentage: number;
   };
+  embeddingProgress: {
+    total: number;
+    processed: number;
+    failed: number;
+    percentage: number;
+  };
 }
 
 interface SourceProgress {
@@ -986,6 +992,26 @@ export default function CrawlingProgress({ sessionId }: CrawlingProgressProps) {
             </div>
           ))}
         </div>
+
+        {/* Embedding Progress Section */}
+        {stats && stats.embeddingProgress && (
+          <div className="mt-4">
+            <div className="flex items-center justify-between mb-2">
+              <span className="text-sm text-muted-foreground">Embedding Generation</span>
+              <span className="text-sm text-muted-foreground" data-testid="text-embedding-percentage">
+                {stats.embeddingProgress.percentage}%
+              </span>
+            </div>
+            <Progress 
+              value={stats.embeddingProgress.percentage} 
+              className="w-full"
+              data-testid="progress-bar-embedding"
+            />
+            <div className="text-xs text-muted-foreground mt-1">
+              {stats.embeddingProgress.processed.toLocaleString()} of {stats.embeddingProgress.total.toLocaleString()} comments processed
+            </div>
+          </div>
+        )}
 
         {stats && (
           <div className="mt-4">

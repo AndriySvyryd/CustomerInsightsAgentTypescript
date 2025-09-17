@@ -253,6 +253,28 @@ export class DatabaseStorage implements IStorage {
     return stats || { total: 0, processed: 0, failed: 0 };
   }
 
+  async getEmbeddingStats(sessionId: string): Promise<{ total: number; processed: number; failed: number }> {
+    const [totalComments] = await db
+      .select({
+        total: sql<number>`count(*)::int`,
+      })
+      .from(comments)
+      .where(eq(comments.sessionId, sessionId));
+
+    const [embeddedComments] = await db
+      .select({
+        processed: sql<number>`count(*)::int`,
+      })
+      .from(comments)
+      .where(and(eq(comments.sessionId, sessionId), sql`${comments.embedding} IS NOT NULL`));
+
+    return {
+      total: totalComments?.total || 0,
+      processed: embeddedComments?.processed || 0,
+      failed: 0 // Embeddings don't fail, they just haven't been processed yet
+    };
+  }
+
   // Crawl Cooldowns
   async upsertCrawlCooldown(sessionId: string, website: string, state: string, nextRetryAt?: Date, errorType?: string): Promise<CrawlCooldown> {
     // Try to update first
