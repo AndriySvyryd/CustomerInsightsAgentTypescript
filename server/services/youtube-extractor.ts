@@ -141,8 +141,11 @@ export class YoutubeExtractor {
       // Extract keywords once for the entire session to improve efficiency
       const keywords = this.extractKeywordsFromUrl(url);
       
+      // Extract video ID if possible for proper comment linking
+      const extractedVideoId = this.extractVideoId(url) || undefined;
+      
       // Convert to InsertComment format with centralized keyword filtering
-      const comments = await this.convertToComments(finalComments, url, sessionId, keywords);
+      const comments = await this.convertToComments(finalComments, url, sessionId, keywords, extractedVideoId);
 
       console.log(`Successfully extracted ${comments.length} YouTube comments from ${url}`);
       return comments;
@@ -659,7 +662,8 @@ export class YoutubeExtractor {
     youtubeComments: ExtractedYouTubeComment[], 
     sourceUrl: string, 
     sessionId: string,
-    keywords?: string[] // Pre-computed keywords to avoid re-parsing URL
+    keywords?: string[], // Pre-computed keywords to avoid re-parsing URL
+    videoId?: string // Video ID for proper comment link construction
   ): Promise<InsertComment[]> {
     console.log(`[YouTube Extractor] Converting ${youtubeComments.length} YouTube comments to InsertComment format`);
     
@@ -684,10 +688,24 @@ export class YoutubeExtractor {
         continue;
       }
 
+      // Construct proper comment link with video ID and comment ID
+      let anchorUrl = sourceUrl;
+      if (ytComment.commentId && videoId) {
+        anchorUrl = `https://www.youtube.com/watch?v=${videoId}&lc=${ytComment.commentId}`;
+      } else if (ytComment.commentId) {
+        // Fallback: try to extract video ID from sourceUrl or use current format
+        const extractedVideoId = this.extractVideoId(sourceUrl);
+        if (extractedVideoId) {
+          anchorUrl = `https://www.youtube.com/watch?v=${extractedVideoId}&lc=${ytComment.commentId}`;
+        } else {
+          anchorUrl = `${sourceUrl}&lc=${ytComment.commentId}`;
+        }
+      }
+
       comments.push({
         sessionId,
         sourceUrl,
-        anchorUrl: ytComment.commentId ? `${sourceUrl}&lc=${ytComment.commentId}` : sourceUrl,
+        anchorUrl,
         username: ytComment.username,
         content: ytComment.content,
         datePosted: ytComment.timestamp ? new Date(ytComment.timestamp) : undefined,
@@ -1085,7 +1103,7 @@ export class YoutubeExtractor {
       console.log(`[YouTube Extractor] Retrieved ${extractedComments.length} raw comments from API, applying centralized filtering...`);
       
       // Apply centralized filtering and language detection via convertToComments
-      const filteredComments = await this.convertToComments(extractedComments, sourceUrl, sessionId, keywords);
+      const filteredComments = await this.convertToComments(extractedComments, sourceUrl, sessionId, keywords, videoId);
       
       // Update metadata to indicate API extraction
       const finalComments = filteredComments.map(comment => ({
