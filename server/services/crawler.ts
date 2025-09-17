@@ -420,6 +420,35 @@ export class CrawlerService {
           try {
             await this.generateEmbeddingsForSession(sessionId, onUpdate);
             
+            // Deduplicate Reddit comments after crawling and embedding generation
+            console.log(`Deduplicating Reddit comments for session ${sessionId}...`);
+            try {
+              const duplicatesRemoved = await storage.deduplicateRedditComments(sessionId);
+              console.log(`Removed ${duplicatesRemoved} duplicate Reddit comments for session ${sessionId}`);
+              
+              if (duplicatesRemoved > 0) {
+                onUpdate({
+                  type: 'progress',
+                  sessionId,
+                  data: { 
+                    message: `Removed ${duplicatesRemoved} duplicate Reddit comments`,
+                    duplicatesRemoved 
+                  }
+                });
+              }
+            } catch (deduplicationError) {
+              console.error(`Failed to deduplicate Reddit comments for session ${sessionId}:`, deduplicationError);
+              // Don't fail the entire process - just log the error and continue
+              onUpdate({
+                type: 'error',
+                sessionId,
+                data: { 
+                  message: 'Reddit comment deduplication failed but crawling completed',
+                  error: deduplicationError instanceof Error ? deduplicationError.message : String(deduplicationError)
+                }
+              });
+            }
+            
             await storage.updateResearchSession(sessionId, { status: 'completed' });
             
             onUpdate({

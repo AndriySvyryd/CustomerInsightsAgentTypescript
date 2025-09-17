@@ -80,6 +80,9 @@ export interface IStorage {
   getSelectedSubreddits(sessionId: string): Promise<SelectedSubreddit[]>;
   clearSelectedSubreddits(sessionId: string): Promise<void>;
   bulkInsertDiscoveredSubreddits(subreddits: InsertDiscoveredSubreddit[]): Promise<void>;
+
+  // Deduplication
+  deduplicateRedditComments(sessionId: string): Promise<number>;
 }
 
 export class DatabaseStorage implements IStorage {
@@ -434,6 +437,87 @@ export class DatabaseStorage implements IStorage {
   async bulkInsertDiscoveredSubreddits(subreddits: InsertDiscoveredSubreddit[]): Promise<void> {
     if (subreddits.length > 0) {
       await db.insert(discoveredSubreddits).values(subreddits);
+    }
+  }
+
+  // Deduplication
+  async deduplicateRedditComments(sessionId: string): Promise<number> {
+    try {
+      // First, find all Reddit comments that have anchor_url values and are duplicates
+      const duplicateComments = await db
+        .select({
+          id: comments.id,
+          anchorUrl: comments.anchorUrl,
+          dateRetrieved: comments.dateRetrieved,
+        })
+        .from(comments)
+        .where(and(
+          eq(comments.sessionId, sessionId),
+          eq(comments.website, 'reddit'),
+          sql`${comments.anchorUrl} IS NOT NULL AND ${comments.anchorUrl} != ''`
+        ))
+        .orderBy(comments.anchorUrl, comments.dateRetrieved);
+
+      if (duplicateComments.length === 0) {
+        console.log(`No Reddit comments with anchor_url found for session ${sessionId}`);
+        return 0;
+      }
+
+      // Group comments by anchor_url and identify duplicates to remove
+      const anchorUrlGroups = new Map<string, Array<{ id: string; anchorUrl: string | null; dateRetrieved: Date; }>>();
+      
+      for (const comment of duplicateComments) {
+        if (!comment.anchorUrl) continue;
+        
+        if (!anchorUrlGroups.has(comment.anchorUrl)) {
+          anchorUrlGroups.set(comment.anchorUrl, []);
+        }
+        anchorUrlGroups.get(comment.anchorUrl)!.push(comment);
+      }
+
+      // Collect IDs of duplicate comments to delete (keep the first one in each group)
+      const duplicateIdsToDelete: string[] = [];
+      
+      for (const [anchorUrl, commentGroup] of Array.from(anchorUrlGroups.entries())) {
+        if (commentGroup.length > 1) {
+          // Sort by dateRetrieved to ensure we keep the earliest one
+          commentGroup.sort((a: { dateRetrieved: Date }, b: { dateRetrieved: Date }) => 
+            new Date(a.dateRetrieved).getTime() - new Date(b.dateRetrieved).getTime()
+          );
+          
+          // Add all except the first one to deletion list
+          for (let i = 1; i < commentGroup.length; i++) {
+            duplicateIdsToDelete.push(commentGroup[i].id);
+          }
+          
+          console.log(`Found ${commentGroup.length} duplicate comments for anchor_url: ${anchorUrl}, will remove ${commentGroup.length - 1}`);
+        }
+      }
+
+      if (duplicateIdsToDelete.length === 0) {
+        console.log(`No duplicate Reddit comments found for session ${sessionId}`);
+        return 0;
+      }
+
+      // Delete duplicate comments in batches to avoid potential query size limits
+      const batchSize = 100;
+      let totalDeleted = 0;
+      
+      for (let i = 0; i < duplicateIdsToDelete.length; i += batchSize) {
+        const batch = duplicateIdsToDelete.slice(i, i + batchSize);
+        const deleteResult = await db
+          .delete(comments)
+          .where(sql`${comments.id} = ANY(${batch})`);
+        
+        totalDeleted += batch.length;
+      }
+
+      console.log(`Successfully deduplicated ${totalDeleted} Reddit comments for session ${sessionId}`);
+      return totalDeleted;
+
+    } catch (error) {
+      console.error(`Error deduplicating Reddit comments for session ${sessionId}:`, error);
+      throw new Error(`Failed to deduplicate Reddit comments: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 }
