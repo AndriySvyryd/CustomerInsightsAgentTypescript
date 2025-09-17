@@ -44,6 +44,56 @@ export default function ActiveSessions({
     },
   });
 
+  const pauseSessionMutation = useMutation({
+    mutationFn: async (sessionId: string) => {
+      const response = await apiRequest('PATCH', `/api/sessions/${sessionId}`, {
+        status: 'paused'
+      });
+      return response.json();
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({
+        queryKey: ['/api/sessions']
+      });
+      toast({
+        title: "Session paused",
+        description: "Research session has been paused successfully",
+      });
+    },
+    onError: () => {
+      toast({
+        title: "Error",
+        description: "Failed to pause session",
+        variant: "destructive",
+      });
+    },
+  });
+
+  const resumeSessionMutation = useMutation({
+    mutationFn: async (sessionId: string) => {
+      const response = await apiRequest('PATCH', `/api/sessions/${sessionId}`, {
+        status: 'active'
+      });
+      return response.json();
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({
+        queryKey: ['/api/sessions']
+      });
+      toast({
+        title: "Session resumed",
+        description: "Research session has been resumed successfully",
+      });
+    },
+    onError: () => {
+      toast({
+        title: "Error",
+        description: "Failed to resume session",
+        variant: "destructive",
+      });
+    },
+  });
+
   const getStatusBadge = (status: string) => {
     switch (status) {
       case 'active':
@@ -132,20 +182,37 @@ export default function ActiveSessions({
                       </DropdownMenuTrigger>
                       <DropdownMenuContent align="end">
                         {session.status === 'active' && (
-                          <DropdownMenuItem>
+                          <DropdownMenuItem
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              pauseSessionMutation.mutate(session.id);
+                            }}
+                            data-testid={`button-pause-${session.id}`}
+                          >
                             <Pause className="mr-2 h-4 w-4" />
                             Pause
                           </DropdownMenuItem>
                         )}
                         {session.status === 'paused' && (
-                          <DropdownMenuItem>
+                          <DropdownMenuItem
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              resumeSessionMutation.mutate(session.id);
+                            }}
+                            data-testid={`button-resume-${session.id}`}
+                          >
                             <Play className="mr-2 h-4 w-4" />
                             Resume
                           </DropdownMenuItem>
                         )}
                         <DropdownMenuItem 
                           className="text-destructive"
-                          onClick={(e) => handleDeleteSession(session.id, e)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (confirm('Are you sure you want to delete this session? This action cannot be undone.')) {
+                              deleteSessionMutation.mutate(session.id);
+                            }
+                          }}
                         >
                           <Trash2 className="mr-2 h-4 w-4" />
                           Delete

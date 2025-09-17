@@ -70,7 +70,8 @@ export class CrawlerService {
   }
 
   private async generateCrawlUrls(sessionId: string, session: any): Promise<void> {
-    const { product, websites, customWebsites = [] } = session;
+    const { product, websites, customWebsites } = session;
+    const safeCustomWebsites = customWebsites || [];
     const crawlItems: InsertCrawlQueue[] = [];
 
     // Extract keywords using cost-optimized text-based analysis
@@ -103,7 +104,7 @@ export class CrawlerService {
     }
 
     // Add custom websites
-    for (const customUrl of customWebsites) {
+    for (const customUrl of safeCustomWebsites) {
       crawlItems.push({
         sessionId,
         url: customUrl,
@@ -426,7 +427,7 @@ export class CrawlerService {
               continue; // Skip the normal HTTP crawling
             } else {
               console.warn('[Crawler] No valid tags found in StackOverflow synthetic URL');
-              await storage.updateCrawlItem(crawlItem.id, { status: 'failed' });
+              await storage.markCrawlItemFailed(crawlItem.id);
               continue;
             }
           }
@@ -685,12 +686,8 @@ export class CrawlerService {
           // Extract post content (self-text or title)
           const postContent = postData.selftext || postData.title;
           if (postContent.length > 10 && postContent !== '[deleted]' && postContent !== '[removed]') {
-            let languageCode = 'en';
-            try {
-              languageCode = await openaiService.detectLanguage(postContent);
-            } catch (error) {
-              console.warn('Language detection failed, using default:', error instanceof Error ? error.message : String(error));
-            }
+            // Cost optimization: Using default language code to avoid OpenAI API costs
+            const languageCode = 'en';
             
             comments.push({
               sessionId,
@@ -714,12 +711,8 @@ export class CrawlerService {
           if (postData.comments && Array.isArray(postData.comments)) {
             for (const comment of postData.comments.slice(0, 10)) { // Limit comments per post
               if (comment.body && comment.body !== '[deleted]' && comment.body !== '[removed]') {
-                let languageCode = 'en';
-                try {
-                  languageCode = await openaiService.detectLanguage(comment.body);
-                } catch (error) {
-                  console.warn('Language detection failed, using default:', error instanceof Error ? error.message : String(error));
-                }
+                // Cost optimization: Using default language code to avoid OpenAI API costs
+                const languageCode = 'en';
                 
                 comments.push({
                   sessionId,
@@ -758,12 +751,8 @@ export class CrawlerService {
           if (contentMatch) {
             const textContent = contentMatch[1].replace(/<[^>]*>/g, '').trim();
             if (textContent.length > 10) {
-              let languageCode = 'en';
-              try {
-                languageCode = await openaiService.detectLanguage(textContent);
-              } catch (error) {
-                console.warn('Language detection failed, using default:', error instanceof Error ? error.message : String(error));
-              }
+              // Cost optimization: Using default language code to avoid OpenAI API costs
+              const languageCode = 'en';
               
               comments.push({
                 sessionId,
@@ -813,12 +802,8 @@ export class CrawlerService {
     for (let i = 0; i < minLength; i++) {
       const content = contents[i]?.replace(/\\n/g, ' ').replace(/\\"/g, '"').trim();
       if (content && content.length > 10) {
-        let languageCode = 'en';
-        try {
-          languageCode = await openaiService.detectLanguage(content);
-        } catch (error) {
-          console.warn('Language detection failed, using default:', error instanceof Error ? error.message : String(error));
-        }
+        // Cost optimization: Using default language code to avoid OpenAI API costs
+        const languageCode = 'en';
         
         comments.push({
           sessionId,
@@ -887,12 +872,8 @@ export class CrawlerService {
       const content = `${title} ${body}`.slice(0, 500);
       
       if (content.length > 20) {
-        let languageCode = 'en';
-        try {
-          languageCode = await openaiService.detectLanguage(content);
-        } catch (error) {
-          console.warn('Language detection failed, using default:', error instanceof Error ? error.message : String(error));
-        }
+        // Cost optimization: Using default language code to avoid OpenAI API costs
+        const languageCode = 'en';
         
         comments.push({
           sessionId,
@@ -920,12 +901,8 @@ export class CrawlerService {
       if (contentMatch) {
         const content = contentMatch[1].replace(/<[^>]*>/g, '').trim();
         if (content.length > 10) {
-          let languageCode = 'en';
-          try {
-            languageCode = await openaiService.detectLanguage(content);
-          } catch (error) {
-            console.warn('Language detection failed, using default:', error instanceof Error ? error.message : String(error));
-          }
+          // Cost optimization: Using default language code to avoid OpenAI API costs
+          const languageCode = 'en';
           
           comments.push({
             sessionId,
@@ -963,12 +940,8 @@ export class CrawlerService {
       for (const match of matches.slice(0, 20)) {
         const content = match.replace(/<[^>]*>/g, '').trim();
         if (content.length > 20) {
-          let languageCode = 'en';
-          try {
-            languageCode = await openaiService.detectLanguage(content);
-          } catch (error) {
-            console.warn('Language detection failed, using default:', error instanceof Error ? error.message : String(error));
-          }
+          // Cost optimization: Using default language code to avoid OpenAI API costs
+          const languageCode = 'en';
           
           comments.push({
             sessionId,
