@@ -61,7 +61,43 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.post('/api/sessions', async (req, res) => {
     try {
-      const sessionData = insertResearchSessionSchema.parse(req.body);
+      // Process customWebsites to extract domains before validation
+      const processedData = { ...req.body };
+      
+      if (processedData.customWebsites && Array.isArray(processedData.customWebsites)) {
+        const customDomains = [];
+        
+        for (const url of processedData.customWebsites) {
+          try {
+            // Validate that the URL is proper HTTP/HTTPS
+            const parsedUrl = new URL(url);
+            if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+              console.warn(`[Session Creation] Skipping invalid URL protocol: ${url}`);
+              continue;
+            }
+            
+            // Extract domain using URL hostname
+            const domain = parsedUrl.hostname;
+            customDomains.push({
+              originalUrl: url,
+              domain: domain
+            });
+          } catch (urlError) {
+            const errorMessage = urlError instanceof Error ? urlError.message : 'Unknown error';
+            console.warn(`[Session Creation] Skipping invalid URL: ${url}`, errorMessage);
+            // Skip invalid URLs gracefully
+            continue;
+          }
+        }
+        
+        // Create or merge metadata with customDomains
+        processedData.metadata = {
+          ...(processedData.metadata || {}),
+          customDomains: customDomains.length > 0 ? customDomains : undefined
+        };
+      }
+      
+      const sessionData = insertResearchSessionSchema.parse(processedData);
       const session = await storage.createResearchSession(sessionData);
       
       // Only start crawling immediately if Reddit is NOT selected
@@ -77,6 +113,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       
       res.json(session);
     } catch (error) {
+      console.error('[Session Creation] Error creating session:', error);
       res.status(400).json({ error: 'Invalid session data' });
     }
   });

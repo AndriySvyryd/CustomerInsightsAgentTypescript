@@ -4,6 +4,28 @@ import { relations } from "drizzle-orm";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod";
 
+// Metadata types
+export interface CustomDomain {
+  originalUrl: string;
+  domain: string;
+}
+
+export interface ResearchSessionMetadata {
+  customDomains?: CustomDomain[];
+  stackoverflowTags?: string[];
+}
+
+// Zod schemas for metadata validation
+export const customDomainSchema = z.object({
+  originalUrl: z.string().url("Must be a valid URL"),
+  domain: z.string().min(1, "Domain cannot be empty")
+});
+
+export const researchSessionMetadataSchema = z.object({
+  customDomains: z.array(customDomainSchema).optional(),
+  stackoverflowTags: z.array(z.string()).optional()
+}).optional();
+
 export const sessionStatusEnum = pgEnum('session_status', ['active', 'completed', 'paused', 'error']);
 export const websiteEnum = pgEnum('website', ['reddit', 'twitter', 'youtube', 'stackoverflow', 'custom']);
 
@@ -152,6 +174,8 @@ export const insertResearchSessionSchema = createInsertSchema(researchSessions).
   pagesCrawled: true,
   createdAt: true,
   updatedAt: true,
+}).extend({
+  metadata: researchSessionMetadataSchema
 });
 
 export const insertCommentSchema = createInsertSchema(comments).omit({
