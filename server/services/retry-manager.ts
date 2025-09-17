@@ -87,6 +87,16 @@ export class RetryManager {
         requestsPerHour: 300,
         requestsPerDay: 10000
       }
+    },
+    google_cse: {
+      baseDelayMs: 12000, // 12 seconds for Google CSE
+      maxDelayMs: 720000, // 12 minutes
+      maxRetries: 3,
+      jitterFactor: 0.2,
+      quotaLimits: {
+        requestsPerMinute: 10, // Conservative limit for Google CSE
+        requestsPerDay: 100    // Daily quota limit
+      }
     }
   };
 
@@ -177,6 +187,13 @@ export class RetryManager {
         return message.includes('api quota') ||
                message.includes('throttle') ||
                message.includes('backoff');
+      
+      case 'google_cse':
+        return message.includes('quota') ||
+               message.includes('rateLimitExceeded') ||
+               message.includes('daily limit') ||
+               message.includes('user rate limit') ||
+               message.includes('google cse') && message.includes('limit');
       
       default:
         return false;
