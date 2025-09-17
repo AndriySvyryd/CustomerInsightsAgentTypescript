@@ -125,47 +125,46 @@ export class StackOverflowExtractor {
     }
   }
 
-  async extractContent(tags: string[], sessionId: string, maxItems = 50): Promise<InsertComment[]> {
+  async extractContent(tags: string[], sessionId: string, maxItems = 20): Promise<InsertComment[]> {
     console.log(`[StackOverflow Extractor] Starting extraction for tags: ${tags.join(', ')}`);
     
     return this.circuitBreaker.execute(async () => {
       const comments: InsertComment[] = [];
 
       try {
+        // Reduce maxItems to limit API calls and respect rate limits
+        const adjustedMaxItems = Math.min(maxItems, 10);
+        
         // Fetch questions for the given tags
-        const questions = await this.fetchQuestions(tags, maxItems);
+        const questions = await this.fetchQuestions(tags, adjustedMaxItems);
         console.log(`[StackOverflow Extractor] Found ${questions.length} questions`);
 
-        // Process each question
-        for (const question of questions) {
+        // Process each question, but limit the number to further reduce API calls
+        const questionsToProcess = questions.slice(0, 5); // Process max 5 questions to limit API calls
+        
+        for (const question of questionsToProcess) {
           // Add question as a comment
           comments.push(this.convertQuestionToComment(question, sessionId));
 
-          // Fetch and add answers for this question
+          // Fetch and add answers for this question with rate limiting delay
+          await this.sleep(2000); // Increase delay to 2 seconds between API calls
           const answers = await this.fetchAnswers(question.question_id);
-          for (const answer of answers) {
+          
+          // Limit to top 3 answers per question to reduce API calls
+          const topAnswers = answers.slice(0, 3);
+          for (const answer of topAnswers) {
             comments.push(this.convertAnswerToComment(answer, question, sessionId));
           }
 
-          // Fetch and add comments for both question and answers
-          const questionComments = await this.fetchComments(question.question_id, 'question');
-          for (const comment of questionComments) {
-            comments.push(this.convertCommentToComment(comment, question, sessionId));
-          }
-
-          // Also fetch comments for each answer
-          for (const answer of answers) {
-            const answerComments = await this.fetchComments(answer.answer_id, 'answer');
-            for (const comment of answerComments) {
-              comments.push(this.convertCommentToComment(comment, question, sessionId, answer.answer_id));
-            }
-          }
-
-          // Add delay between questions to respect rate limits
-          await this.sleep(500);
+          // Skip individual comment fetching to drastically reduce API calls
+          // The main question and answer content is usually more valuable than individual comments
+          console.log(`[StackOverflow Extractor] Processed question ${question.question_id} with ${topAnswers.length} answers`);
+          
+          // Add longer delay between questions to respect rate limits
+          await this.sleep(3000);
         }
 
-        console.log(`[StackOverflow Extractor] Successfully extracted ${comments.length} items`);
+        console.log(`[StackOverflow Extractor] Successfully extracted ${comments.length} items from ${questionsToProcess.length} questions`);
         return comments;
 
       } catch (error) {
