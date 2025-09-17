@@ -908,25 +908,9 @@ export class YoutubeExtractor {
     } catch (error) {
       console.error('[YouTube Extractor] YouTube API extraction failed:', error instanceof Error ? error.message : String(error));
       
-      // Create a fallback comment explaining the limitation
-      const fallbackComment: InsertComment = {
-        sessionId,
-        sourceUrl: url,
-        anchorUrl: url,
-        username: 'system',
-        content: `YouTube comment extraction is temporarily unavailable. This could be due to API limitations, private videos, or disabled comments. The research will continue with other available data sources like Reddit and Stack Overflow.`,
-        datePosted: new Date(),
-        languageCode: 'en',
-        website: 'youtube',
-        metadata: {
-          extractedAt: new Date().toISOString(),
-          extractionMethod: 'fallback',
-          reason: 'api_unavailable'
-        }
-      };
-      
-      console.log(`[YouTube Extractor] Returning fallback placeholder comment`);
-      return [fallbackComment];
+      // Instead of storing a fallback comment, re-throw the error so the crawl item is marked as failed
+      // This will be properly tracked in the source progress as a failed source
+      throw new Error(`YouTube comment extraction failed: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 

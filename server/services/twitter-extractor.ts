@@ -651,6 +651,12 @@ export class TwitterExtractor {
     if (!response.ok) {
       const errorText = await response.text();
       console.error(`[Twitter Extractor] X API request failed (${response.status}):`, errorText);
+      
+      // Check for usage cap exceeded specifically
+      if (errorText.includes('UsageCapExceeded') || errorText.includes('usage-capped')) {
+        throw new Error(`X API monthly usage cap exceeded. The service will resume when the quota resets.`);
+      }
+      
       throw new Error(`X API request failed: ${response.status} ${response.statusText}`);
     }
 
@@ -658,6 +664,17 @@ export class TwitterExtractor {
     
     if (data.errors && data.errors.length > 0) {
       console.warn('[Twitter Extractor] X API returned errors:', data.errors);
+      
+      // Check for usage cap errors in the API response
+      const usageCapError = data.errors.find(error => 
+        error.title?.includes('UsageCapExceeded') || 
+        error.detail?.includes('usage cap') ||
+        error.detail?.includes('Monthly product cap')
+      );
+      
+      if (usageCapError) {
+        throw new Error(`X API monthly usage cap exceeded: ${usageCapError.detail}`);
+      }
     }
 
     if (!data.data || data.data.length === 0) {
@@ -747,26 +764,11 @@ export class TwitterExtractor {
   }
 
   private async extractTweetsFallback(url: string, sessionId: string): Promise<InsertComment[]> {
-    console.log(`Using fallback extraction for Twitter URL: ${url}`);
+    console.log(`Twitter extraction fallback triggered for URL: ${url}`);
     
-    // Create a placeholder comment explaining the limitation
-    const fallbackComment: InsertComment = {
-      sessionId,
-      sourceUrl: url,
-      anchorUrl: url,
-      username: 'system',
-      content: `Twitter content extraction is temporarily unavailable due to system limitations. Browser-based extraction requires additional system dependencies. The research will continue with other available data sources like Reddit and Stack Overflow.`,
-      datePosted: new Date(),
-      languageCode: 'en',
-      website: 'twitter',
-      metadata: {
-        extractedAt: new Date().toISOString(),
-        extractionMethod: 'fallback',
-        reason: 'browser_unavailable'
-      }
-    };
-    
-    return [fallbackComment];
+    // Instead of storing a fallback comment, throw an error so the crawl item is marked as failed
+    // This will be properly tracked in the source progress as a failed source
+    throw new Error(`Twitter content extraction is temporarily unavailable due to system limitations. Browser-based extraction requires additional dependencies.`);
   }
 
   private sleep(ms: number): Promise<void> {
