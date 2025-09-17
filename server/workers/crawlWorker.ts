@@ -2,6 +2,7 @@ import { parentPort } from 'worker_threads';
 import { storage } from '../storage';
 import { getTwitterExtractor } from '../services/twitter-extractor';
 import { getYoutubeExtractor } from '../services/youtube-extractor';
+import { vectorDbService } from '../services/vectordb';
 import type { InsertComment } from '@shared/schema';
 
 // Cost-optimized heuristic language detection function
@@ -360,6 +361,17 @@ parentPort?.on('message', async ({ sessionId }) => {
         });
       } catch (error) {
         console.error('Error saving comment:', error);
+      }
+    }
+
+    // Generate embeddings for the newly added comments
+    if (extractedComments.length > 0) {
+      try {
+        console.log(`Triggering embedding generation for ${extractedComments.length} new comments in session ${sessionId}`);
+        await vectorDbService.embedCommentsForSession(sessionId);
+      } catch (error) {
+        console.error('Error generating embeddings:', error);
+        // Don't fail the crawl if embedding fails - embeddings can be retried later
       }
     }
 

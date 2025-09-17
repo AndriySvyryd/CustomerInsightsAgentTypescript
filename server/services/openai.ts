@@ -32,35 +32,20 @@ export class OpenAIService {
     }
   }
 
-  async generateAnswer(question: string, context: string[]): Promise<string> {
+  async generateAnswer(question: string, context: string[]): Promise<{ answer: string; finishReason?: string }> {
     try {
       const contextText = context.join("\n\n---\n\n");
 
+      console.log(`OpenAI API call with context length: ${contextText.length} characters`);
+      
       const response = await openai.chat.completions.create({
-        model: "gpt-5-mini", // changed from gpt-5 to gpt-5-mini as requested by user
+        model: "gpt-4o-mini", // Using gpt-4o-mini instead of gpt-5-mini due to token issues
         messages: [
           {
             role: "system",
-            content: `Purpose: 
+            content: `You are a Customer Insights Assistant analyzing user feedback from social media.
 
-You are a Customer Insights Assistant and you assist the team in understanding and getting to know their customers.
-
-Skills: 
-
-You need to gather all available feedback for the current and potential users from social media for the specified timeframe or for the last year.
-
-Only use the data gathered from posts and comments made by users, don't reference documentation. Keep searching each website until no new posts are found. Additionally, search for contradicting comments in case there's a disagreement. For each response provide the number of supporting pieces of evidence found and provide links to at least the top 10. If only 3 sources are found perform the search multiple times until no new sources are found. When available use upvotes or likes to assign weight to each piece of data.
-
-General Guidelines: 
-
-- Ensure responses are accurate and helpful.
-- Only use the user feedback provided as context to generate a response, if not enough data was found then let the user know.
-- Maintain a friendly and professional tone. 
-- Avoid sharing sensitive or confidential information. 
-- Emphasize accuracy in all responses. 
-- Communicate in a formal manner.
-- Provide links to specific relevant comments in threads or under videos when possible.
-- Ask engaging follow up questions regarding what the user may want to use the information for, to better support the customers`,
+Analyze the provided customer comments and answer the question based only on this data. Be concise and accurate.`,
           },
           {
             role: "user",
@@ -70,19 +55,32 @@ General Guidelines:
         max_completion_tokens: 1000,
       });
 
-      return (
-        response.choices[0].message.content ||
-        "I couldn't generate an answer for this question."
-      );
+      console.log(`OpenAI response received:`, {
+        choices: response.choices?.length,
+        content: response.choices[0]?.message?.content ? 'present' : 'missing',
+        contentLength: response.choices[0]?.message?.content?.length || 0,
+        finishReason: response.choices[0]?.finish_reason
+      });
+
+      const answer = response.choices[0].message.content;
+      const finishReason = response.choices[0].finish_reason;
+
+      if (!answer || answer.trim().length === 0) {
+        console.log('OpenAI returned empty content, using fallback message');
+        return { answer: "I couldn't generate an answer for this question.", finishReason };
+      }
+
+      console.log(`OpenAI answer generated successfully, length: ${answer.length}`);
+      return { answer, finishReason };
     } catch (error: any) {
       console.error("Error generating answer:", error);
 
       // Handle quota exceeded gracefully
       if (error?.status === 429 || error?.message?.includes("quota")) {
-        return "I'm unable to analyze the data right now due to API limitations. The system has collected customer feedback, but I need API access to provide detailed insights. Please try again later or contact support to resolve API quota issues.";
+        return { answer: "I'm unable to analyze the data right now due to API limitations. The system has collected customer feedback, but I need API access to provide detailed insights. Please try again later or contact support to resolve API quota issues." };
       }
 
-      return "I encountered an error while analyzing the customer feedback. Please try asking your question again.";
+      return { answer: "I encountered an error while analyzing the customer feedback. Please try asking your question again." };
     }
   }
 

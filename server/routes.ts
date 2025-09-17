@@ -135,6 +135,18 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // Manual embedding generation for existing comments
+  app.post('/api/sessions/:id/embed', async (req, res) => {
+    try {
+      console.log(`Manual embedding generation triggered for session ${req.params.id}`);
+      await vectorDbService.embedCommentsForSession(req.params.id);
+      res.json({ success: true, message: 'Embedding generation completed' });
+    } catch (error) {
+      console.error('Error in manual embedding generation:', error);
+      res.status(500).json({ error: 'Failed to generate embeddings' });
+    }
+  });
+
   // Session Statistics
   app.get('/api/sessions/:id/stats', async (req, res) => {
     try {

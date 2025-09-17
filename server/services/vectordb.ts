@@ -14,12 +14,14 @@ export class VectorDbService {
 
   async embedCommentsForSession(sessionId: string): Promise<void> {
     const comments = await storage.getCommentsBySession(sessionId);
-    const commentsWithoutEmbeddings = comments.filter(c => !c.embedding);
+    const commentsWithoutEmbeddings = comments.filter((c) => !c.embedding);
 
-    console.log(`Embedding ${commentsWithoutEmbeddings.length} comments for session ${sessionId}`);
+    console.log(
+      `Embedding ${commentsWithoutEmbeddings.length} comments for session ${sessionId}`,
+    );
 
     if (commentsWithoutEmbeddings.length === 0) {
-      console.log('All comments already have embeddings');
+      console.log("All comments already have embeddings");
       return;
     }
 
@@ -27,96 +29,151 @@ export class VectorDbService {
     const batchSize = 10;
     for (let i = 0; i < commentsWithoutEmbeddings.length; i += batchSize) {
       const batch = commentsWithoutEmbeddings.slice(i, i + batchSize);
-      
-      await Promise.all(
-        batch.map(comment => this.embedComment(comment))
-      );
+
+      await Promise.all(batch.map((comment) => this.embedComment(comment)));
 
       // Rate limiting - wait 1 second between batches
       if (i + batchSize < commentsWithoutEmbeddings.length) {
-        await new Promise(resolve => setTimeout(resolve, 1000));
+        await new Promise((resolve) => setTimeout(resolve, 1000));
       }
     }
   }
 
-  async answerQuestion(sessionId: string, question: string): Promise<{ answer: string; sources: any[] }> {
+  async answerQuestion(
+    sessionId: string,
+    question: string,
+  ): Promise<{ answer: string; sources: any[] }> {
     try {
-      console.log(`Using vector search for question: "${question}"`);
-      
+      console.log(`Using vector search for question: "${question}"`);  
+
       // Generate embedding for the question
+      console.log('Generating embedding for question...');
       const questionEmbedding = await openaiService.createEmbedding(question);
-      
+      console.log('Question embedding generated successfully', questionEmbedding ? questionEmbedding.length : 'null');
+
       // Use vector search to find relevant comments
-      // gpt-5-mini has 272K input tokens
-      // Calculate context size and adjust matches to fit within token limit
-      // Estimate ~50 tokens per comment context block
-      const maxContextTokens = 100000; // Conservative estimate to leave room for system prompt
-      const avgTokensPerComment = 50;
-      const maxComments = Math.floor(maxContextTokens / avgTokensPerComment);
-      
-      const vectorMatches = await storage.searchCommentsByVector(sessionId, questionEmbedding, maxComments);
-      
+      // Start with very small number of comments to avoid token issues
+      // Some comments are up to 2000 characters each, so be very conservative
+      const maxComments = 15; // Start with just 15 comments to ensure success
+
+      console.log(`Searching for vector matches with limit ${maxComments}...`);
+      const vectorMatches = await storage.searchCommentsByVector(
+        sessionId,
+        questionEmbedding,
+        maxComments,
+      );
+      console.log(`Vector search returned ${vectorMatches.length} matches`);
+
       if (vectorMatches.length === 0) {
         // Fallback to all comments if no vector matches found
         const allComments = await storage.getCommentsBySession(sessionId);
-        
+
         if (allComments.length === 0) {
           return {
-            answer: "I don't have any customer feedback data to answer this question. Please ensure the crawling process has collected comments for this research session.",
-            sources: []
+            answer:
+              "I don't have any customer feedback data to answer this question. Please ensure the crawling process has collected comments for this research session.",
+            sources: [],
           };
         }
-        
+
         // Use a sample of all comments as fallback
         const sampleComments = allComments.slice(0, 100);
-        
+
         // Prepare context from sample comments
-        const context = sampleComments.map(comment => 
-          `Source: ${comment.sourceUrl}\nUser: ${comment.username || 'Anonymous'}\nContent: ${comment.content}`
+        const context = sampleComments.map(
+          (comment) =>
+            `Source: ${comment.sourceUrl}\nUser: ${comment.username || "Anonymous"}\nContent: ${comment.content}`,
         );
-        
-        const answer = await openaiService.generateAnswer(question, context);
-        
-        const sources = sampleComments.slice(0, 10).map(comment => ({
+
+        const result = await openaiService.generateAnswer(question, context);
+        const answer = result.answer;
+
+        const sources = sampleComments.slice(0, 10).map((comment) => ({
           url: comment.sourceUrl,
           anchorUrl: comment.anchorUrl,
           username: comment.username,
           website: comment.website,
           datePosted: comment.datePosted,
-          snippet: comment.content.slice(0, 150) + (comment.content.length > 150 ? '...' : '')
+          snippet:
+            comment.content.slice(0, 150) +
+            (comment.content.length > 150 ? "..." : ""),
         }));
-        
+
         return { answer, sources };
       }
-      
-      console.log(`Found ${vectorMatches.length} vector matches for question`);
-      
-      const selectedComments = vectorMatches.slice(0, Math.min(maxComments, vectorMatches.length));
-      
-      // Prepare context from vector search results
-      const context = selectedComments.map(comment => 
-        `Source: ${comment.sourceUrl}\nUser: ${comment.username || 'Anonymous'}\nContent: ${comment.content}`
+
+      console.log(
+        `Found ${vectorMatches.length} vector matches for question, using top ${Math.min(maxComments, vectorMatches.length)} for context.`,
       );
+
+      let selectedComments = vectorMatches.slice(
+        0,
+        Math.min(maxComments, vectorMatches.length),
+      );
+
+      // Prepare context from vector search results
+      const context = selectedComments.map(
+        (comment) =>
+          `Source: ${comment.sourceUrl}\nUser: ${comment.username || "Anonymous"}\nContent: ${comment.content}`,
+      );
+
+      // Generate answer using OpenAI with retry mechanism for length issues
+      let currentSelectedComments = selectedComments;
+      let attempts = 0;
+      const maxAttempts = 3;
+      let result;
+
+      while (attempts < maxAttempts) {
+        attempts++;
+        
+        // Prepare context from current selection
+        const context = currentSelectedComments.map(
+          (comment) =>
+            `Source: ${comment.sourceUrl}\nUser: ${comment.username || "Anonymous"}\nContent: ${comment.content}`,
+        );
+
+        console.log(`Attempt ${attempts}: Generating answer with ${context.length} context items...`);
+        console.log(`Context size: ${context.join('\n\n---\n\n').length} characters`);
+        
+        result = await openaiService.generateAnswer(question, context);
+        
+        console.log('Answer generated:', result.answer ? 'non-empty' : 'empty');
+        console.log('Answer length:', result.answer?.length || 0);
+        console.log('Finish reason:', result.finishReason);
+        console.log('Answer preview:', result.answer?.substring(0, 100) || 'no content');
+
+        // If the context was too long, retry with fewer comments
+        if (result.finishReason === 'length' && attempts < maxAttempts) {
+          const reductionFactor = 0.5; // Reduce by half each time
+          const newSize = Math.floor(currentSelectedComments.length * reductionFactor);
+          console.log(`Context too large, reducing from ${currentSelectedComments.length} to ${newSize} comments for retry`);
+          currentSelectedComments = currentSelectedComments.slice(0, Math.max(10, newSize)); // Keep at least 10 comments
+        } else {
+          break; // Success or no more retries
+        }
+      }
+
+      const answer = result?.answer || "I couldn't generate an answer for this question.";
       
-      console.log(`Using ${selectedComments.length} comments as context for answer generation`);
-      
-      // Generate answer using OpenAI
-      const answer = await openaiService.generateAnswer(question, context);
-      
+      // Use the final comment selection for sources
+      selectedComments = currentSelectedComments;
+
       // Prepare sources information (limit to top 15 for UI)
-      const sources = selectedComments.slice(0, 15).map(comment => ({
+      const sources = selectedComments.slice(0, 15).map((comment) => ({
         url: comment.sourceUrl,
         anchorUrl: comment.anchorUrl,
         username: comment.username,
         website: comment.website,
         datePosted: comment.datePosted,
-        snippet: comment.content.slice(0, 150) + (comment.content.length > 150 ? '...' : '')
+        snippet:
+          comment.content.slice(0, 150) +
+          (comment.content.length > 150 ? "..." : ""),
       }));
-      
+
       return { answer, sources };
     } catch (error) {
-      console.error('Error answering question:', error);
-      throw new Error('Failed to process question with vector search');
+      console.error("Error answering question:", error);
+      throw new Error("Failed to process question with vector search");
     }
   }
 
