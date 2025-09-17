@@ -37,7 +37,7 @@ export class OpenAIService {
       const contextText = context.join("\n\n---\n\n");
 
       const response = await openai.chat.completions.create({
-        model: "gpt-4o-mini", // changed to gpt-4o-mini - gpt-5-mini not available for this organization
+        model: "gpt-5-mini", // changed from gpt-5 to gpt-5-mini as requested by user
         messages: [
           {
             role: "system",
