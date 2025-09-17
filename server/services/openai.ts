@@ -32,14 +32,20 @@ export class OpenAIService {
     }
   }
 
-  async generateAnswer(question: string, context: string[]): Promise<{ answer: string; finishReason?: string }> {
+  async generateAnswer(
+    question: string,
+    context: string[],
+  ): Promise<{ answer: string; finishReason?: string }> {
     try {
       const contextText = context.join("\n\n---\n\n");
 
-      console.log(`OpenAI API call with context length: ${contextText.length} characters`);
-      
+      console.log(
+        `OpenAI API call with context length: ${contextText.length} characters`,
+      );
+
       const response = await openai.chat.completions.create({
         model: "gpt-5-mini", // Using gpt-5-mini as requested
+        modalities: ["text"],
         messages: [
           {
             role: "system",
@@ -69,35 +75,46 @@ General Guidelines:
             content: `Question: ${question}\n\nCustomer feedback context:\n${contextText}`,
           },
         ],
-        max_completion_tokens: 1000,
+        max_completion_tokens: 10000,
       });
 
       console.log(`OpenAI response received:`, {
         choices: response.choices?.length,
-        content: response.choices[0]?.message?.content ? 'present' : 'missing',
+        content: response.choices[0]?.message?.content ? "present" : "missing",
         contentLength: response.choices[0]?.message?.content?.length || 0,
-        finishReason: response.choices[0]?.finish_reason
+        finishReason: response.choices[0]?.finish_reason,
       });
 
       const answer = response.choices[0].message.content;
       const finishReason = response.choices[0].finish_reason;
 
       if (!answer || answer.trim().length === 0) {
-        console.log('OpenAI returned empty content, using fallback message');
-        return { answer: "I couldn't generate an answer for this question.", finishReason };
+        console.log("OpenAI returned empty content, using fallback message");
+        return {
+          answer: "I couldn't generate an answer for this question.",
+          finishReason,
+        };
       }
 
-      console.log(`OpenAI answer generated successfully, length: ${answer.length}`);
+      console.log(
+        `OpenAI answer generated successfully, length: ${answer.length}`,
+      );
       return { answer, finishReason };
     } catch (error: any) {
       console.error("Error generating answer:", error);
 
       // Handle quota exceeded gracefully
       if (error?.status === 429 || error?.message?.includes("quota")) {
-        return { answer: "I'm unable to analyze the data right now due to API limitations. The system has collected customer feedback, but I need API access to provide detailed insights. Please try again later or contact support to resolve API quota issues." };
+        return {
+          answer:
+            "I'm unable to analyze the data right now due to API limitations. The system has collected customer feedback, but I need API access to provide detailed insights. Please try again later or contact support to resolve API quota issues.",
+        };
       }
 
-      return { answer: "I encountered an error while analyzing the customer feedback. Please try asking your question again." };
+      return {
+        answer:
+          "I encountered an error while analyzing the customer feedback. Please try asking your question again.",
+      };
     }
   }
 

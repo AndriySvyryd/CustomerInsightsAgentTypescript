@@ -129,7 +129,7 @@ export class VectorDbService {
         // Prepare context from current selection
         const context = currentSelectedComments.map(
           (comment) =>
-            `Source: ${comment.sourceUrl}\nUser: ${comment.username || "Anonymous"}\nContent: ${comment.content}`,
+            `Source: ${comment.sourceUrl}\nUser: ${comment.username || "Anonymous"}\nContent: ${comment.content.slice(0, 2000)}`, // Limit content length to avoid token overflow
         );
 
         console.log(
@@ -158,10 +158,7 @@ export class VectorDbService {
           console.log(
             `Context too large, reducing from ${currentSelectedComments.length} to ${newSize} comments for retry`,
           );
-          currentSelectedComments = currentSelectedComments.slice(
-            0,
-            Math.max(10, newSize),
-          ); // Keep at least 10 comments
+          currentSelectedComments = currentSelectedComments.slice(0, newSize);
         } else {
           break; // Success or no more retries
         }
