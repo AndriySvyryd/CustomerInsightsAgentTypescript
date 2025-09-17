@@ -226,11 +226,13 @@ export default function ResearchSetup({ onSessionCreated, onCancel }: ResearchSe
         <SubredditSelector 
           sessionId={tempSessionId}
           onSelectionComplete={handleSubredditSelectionComplete}
+          onStartResearch={handleStartCrawling}
+          isStartingResearch={startCrawlingMutation.isPending}
         />
         
         <Card>
           <CardContent className="pt-6">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-center">
               <Button
                 variant="outline"
                 onClick={handleBackToSetup}
@@ -238,20 +240,6 @@ export default function ResearchSetup({ onSessionCreated, onCancel }: ResearchSe
               >
                 <ArrowLeft className="w-4 h-4 mr-2" />
                 Back to Setup
-              </Button>
-              <Button
-                onClick={handleStartCrawling}
-                disabled={startCrawlingMutation.isPending || subredditSelectionCount === 0}
-                data-testid="button-start-research-with-subreddits"
-              >
-                {startCrawlingMutation.isPending ? (
-                  "Starting Research..."
-                ) : (
-                  <>
-                    <Play className="w-4 h-4 mr-2" />
-                    Start Research ({subredditSelectionCount} subreddits)
-                  </>
-                )}
               </Button>
             </div>
           </CardContent>

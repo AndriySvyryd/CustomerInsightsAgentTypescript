@@ -1,6 +1,6 @@
 import { useState, useEffect } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
-import { Loader2, Search, Users, ExternalLink, CheckCircle, Plus, X } from "lucide-react";
+import { Loader2, Search, Users, ExternalLink, CheckCircle, Plus, X, Play } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -30,9 +30,11 @@ interface SelectedSubreddit {
 interface SubredditSelectorProps {
   sessionId: string;
   onSelectionComplete: (selectedCount: number) => void;
+  onStartResearch?: () => void;
+  isStartingResearch?: boolean;
 }
 
-export default function SubredditSelector({ sessionId, onSelectionComplete }: SubredditSelectorProps) {
+export default function SubredditSelector({ sessionId, onSelectionComplete, onStartResearch, isStartingResearch }: SubredditSelectorProps) {
   const [selectedSubreddits, setSelectedSubreddits] = useState<string[]>([]);
   const [isDiscovering, setIsDiscovering] = useState(false);
   const [customSubreddit, setCustomSubreddit] = useState("");
@@ -101,12 +103,22 @@ export default function SubredditSelector({ sessionId, onSelectionComplete }: Su
       return response.json();
     },
     onSuccess: (data: SelectedSubreddit[]) => {
-      toast({
-        title: "Selections saved",
-        description: `Selected ${data.length} subreddits for crawling.`,
-      });
       queryClient.invalidateQueries({ queryKey: ['selected-subreddits', sessionId] });
       onSelectionComplete(data.length);
+      
+      // If onStartResearch is provided, start research immediately after saving selections
+      if (onStartResearch) {
+        toast({
+          title: "Starting research",
+          description: `Selected ${data.length} subreddits, starting crawling process.`,
+        });
+        onStartResearch();
+      } else {
+        toast({
+          title: "Selections saved",
+          description: `Selected ${data.length} subreddits for crawling.`,
+        });
+      }
     },
     onError: () => {
       toast({
@@ -423,16 +435,23 @@ export default function SubredditSelector({ sessionId, onSelectionComplete }: Su
               </p>
               <Button
                 onClick={handleSaveSelections}
-                disabled={selectedSubreddits.length === 0 || saveSelectionsMutation.isPending}
-                data-testid="button-save-selections"
+                disabled={selectedSubreddits.length === 0 || saveSelectionsMutation.isPending || isStartingResearch}
+                data-testid="button-confirm-and-start"
               >
-                {saveSelectionsMutation.isPending ? (
+                {saveSelectionsMutation.isPending || isStartingResearch ? (
                   <>
                     <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                    Saving...
+                    {onStartResearch ? "Starting Research..." : "Saving..."}
                   </>
                 ) : (
-                  "Save Selections"
+                  onStartResearch ? (
+                    <>
+                      <Play className="w-4 h-4 mr-2" />
+                      Confirm and Start Research
+                    </>
+                  ) : (
+                    "Save Selections"
+                  )
                 )}
               </Button>
             </div>
