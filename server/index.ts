@@ -58,6 +58,28 @@ app.use((req, res, next) => {
     throw err;
   });
 
+  // importantly only setup vite in development and after
+  // setting up all the other routes so the catch-all route
+  // doesn't interfere with the other routes
+  // Temporarily disable REPL_ID to prevent Cartographer plugin from interfering with HMR
+  const savedReplId = process.env.REPL_ID;
+  delete process.env.REPL_ID;
+  
+  try {
+    const { setupVite, serveStatic } = await import("./vite");
+    
+    if (app.get("env") === "development") {
+      await setupVite(app, server);
+    } else {
+      serveStatic(app);
+    }
+  } finally {
+    // Restore REPL_ID
+    if (savedReplId) {
+      process.env.REPL_ID = savedReplId;
+    }
+  }
+
   // ALWAYS serve the app on the port specified in the environment variable PORT
   // Other ports are firewalled. Default to 5000 if not specified.
   // this serves both the API and the client.
@@ -67,30 +89,7 @@ app.use((req, res, next) => {
     port,
     host: "0.0.0.0",
     reusePort: true,
-  }, async () => {
-    // importantly only setup vite in development and after
-    // setting up all the other routes so the catch-all route
-    // doesn't interfere with the other routes
-    // Setup Vite AFTER server is bound so HMR can read the correct port
-    if (app.get("env") === "development") {
-      // Temporarily disable REPL_ID to prevent Cartographer plugin from interfering with HMR
-      const savedReplId = process.env.REPL_ID;
-      delete process.env.REPL_ID;
-      
-      try {
-        const { setupVite } = await import("./vite");
-        await setupVite(app, server);
-      } finally {
-        // Restore REPL_ID
-        if (savedReplId) {
-          process.env.REPL_ID = savedReplId;
-        }
-      }
-    } else {
-      const { serveStatic } = await import("./vite");
-      serveStatic(app);
-    }
-    
+  }, () => {
     log(`serving on port ${port}`);
   });
 })();
