@@ -107,6 +107,17 @@ export default function CrawlingProgress({ sessionId }: CrawlingProgressProps) {
     refetchInterval: 60000, // Even less frequent since subreddits don't change during crawling
   });
 
+  // Fetch session data to get selected websites
+  const { data: session } = useQuery<{
+    id: string;
+    websites: string[];
+    product: string;
+    status: string;
+  }>({
+    queryKey: ['/api/sessions', sessionId],
+    refetchInterval: 60000, // Session data doesn't change during crawling
+  });
+
   const { data: retryStatusData } = useQuery<Array<{
     website: string;
     state: string;
@@ -167,38 +178,44 @@ export default function CrawlingProgress({ sessionId }: CrawlingProgressProps) {
     }
   }, [retryStatusData]);
 
-  // Initialize sourceProgress with actual data from database
+  // Initialize sourceProgress with actual data from database, filtered by selected websites
   useEffect(() => {
-    const allWebsites = ['reddit', 'twitter', 'youtube', 'stackoverflow', 'custom'];
+    // Only show progress for websites that were actually selected in this session
+    const selectedWebsites = session?.websites || [];
     
-    if (websiteStats) {
-      const initialProgress = allWebsites.map(website => {
-        const stat = websiteStats.find(ws => ws.website === website);
-        const retryStatus = retryStatuses.get(website);
-        return {
-          website,
-          comments: stat?.count || 0,
-          isActive: false,
-          currentUrl: undefined,
-          retryStatus,
-        };
-      });
-      setSourceProgress(initialProgress);
+    if (selectedWebsites.length > 0) {
+      if (websiteStats) {
+        const initialProgress = selectedWebsites.map(website => {
+          const stat = websiteStats.find(ws => ws.website === website);
+          const retryStatus = retryStatuses.get(website);
+          return {
+            website,
+            comments: stat?.count || 0,
+            isActive: false,
+            currentUrl: undefined,
+            retryStatus,
+          };
+        });
+        setSourceProgress(initialProgress);
+      } else {
+        // Fallback to default state if no data yet - include retry status
+        const defaultProgress = selectedWebsites.map(website => {
+          const retryStatus = retryStatuses.get(website);
+          return {
+            website,
+            comments: 0,
+            isActive: false,
+            currentUrl: undefined,
+            retryStatus,
+          };
+        });
+        setSourceProgress(defaultProgress);
+      }
     } else {
-      // Fallback to default state if no data yet - include retry status
-      const defaultProgress = allWebsites.map(website => {
-        const retryStatus = retryStatuses.get(website);
-        return {
-          website,
-          comments: 0,
-          isActive: false,
-          currentUrl: undefined,
-          retryStatus,
-        };
-      });
-      setSourceProgress(defaultProgress);
+      // If no session data yet, keep sourceProgress empty
+      setSourceProgress([]);
     }
-  }, [websiteStats, retryStatuses]);
+  }, [websiteStats, retryStatuses, session?.websites]);
 
   // Get actual session start time from stats
   useEffect(() => {

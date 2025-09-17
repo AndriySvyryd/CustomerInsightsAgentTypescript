@@ -62,9 +62,12 @@ function detectLanguageHeuristic(content: string): string {
 // Note: In production, you would use proper APIs where available
 async function crawlUrl(url: string, website: string, sessionId: string): Promise<InsertComment[]> {
   try {
+    console.log(`[Crawler] Starting crawl for ${website}: ${url}`);
+    
     const response = await fetch(url, {
       headers: {
         'User-Agent': 'Mozilla/5.0 (compatible; CustomerInsightsBot/1.0)',
+        ...(website === 'reddit' && { 'Accept': 'application/json' })
       },
     });
 
@@ -72,13 +75,58 @@ async function crawlUrl(url: string, website: string, sessionId: string): Promis
       throw new Error(`HTTP ${response.status}`);
     }
 
-    const html = await response.text();
+    const contentType = response.headers.get('content-type') || '';
+    console.log(`[Crawler] Content-Type for ${website}: ${contentType}`);
+    
+    let content: string;
+    let isJson = false;
+    
+    // Handle Reddit specifically - ensure we get JSON
+    if (website === 'reddit') {
+      if (contentType.includes('application/json')) {
+        content = await response.text();
+        isJson = true;
+        console.log('[Reddit Extractor] Received JSON response');
+      } else {
+        // Transform URL to JSON API endpoint and retry
+        let jsonUrl = url;
+        if (!url.endsWith('.json')) {
+          jsonUrl = url.endsWith('/') ? `${url.slice(0, -1)}.json` : `${url}.json`;
+        }
+        
+        console.log(`[Reddit Extractor] Received HTML, retrying with JSON API: ${jsonUrl}`);
+        
+        const jsonResponse = await fetch(jsonUrl, {
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (compatible; CustomerInsightsBot/1.0)',
+            'Accept': 'application/json'
+          },
+        });
+        
+        if (!jsonResponse.ok) {
+          throw new Error(`JSON API request failed: HTTP ${jsonResponse.status}`);
+        }
+        
+        const jsonContentType = jsonResponse.headers.get('content-type') || '';
+        console.log(`[Reddit Extractor] JSON API Content-Type: ${jsonContentType}`);
+        
+        content = await jsonResponse.text();
+        isJson = true;
+      }
+    } else {
+      content = await response.text();
+    }
+
     const comments: InsertComment[] = [];
 
     // Basic comment extraction based on website
     switch (website) {
       case 'reddit':
-        comments.push(...await extractRedditComments(html, url));
+        if (isJson) {
+          comments.push(...await extractRedditComments(content, url));
+        } else {
+          console.error('[Reddit Extractor] Failed to get JSON content for Reddit URL');
+        }
         break;
       case 'twitter':
         const twitterExtractor = getTwitterExtractor();
@@ -89,10 +137,10 @@ async function crawlUrl(url: string, website: string, sessionId: string): Promis
         comments.push(...await youtubeExtractor.extractComments(url, sessionId));
         break;
       case 'stackoverflow':
-        comments.push(...await extractStackOverflowComments(html, url));
+        comments.push(...await extractStackOverflowComments(content, url));
         break;
       default:
-        comments.push(...await extractGenericComments(html, url, website));
+        comments.push(...await extractGenericComments(content, url, website));
         break;
     }
 
@@ -103,41 +151,98 @@ async function crawlUrl(url: string, website: string, sessionId: string): Promis
   }
 }
 
-async function extractRedditComments(html: string, url: string): Promise<InsertComment[]> {
+async function extractRedditComments(jsonData: string, url: string): Promise<InsertComment[]> {
   const comments: InsertComment[] = [];
   
-  // Basic regex patterns for Reddit content extraction
-  // In production, you would use proper HTML parsing libraries like Cheerio
-  const commentPattern = /<div[^>]*data-testid="comment"[^>]*>[\s\S]*?<\/div>/g;
-  const userPattern = /data-testid="comment_author_link"[^>]*>([^<]+)</;
-  const contentPattern = /<div[^>]*data-testid="comment"[^>]*>[\s\S]*?<p[^>]*>(.*?)<\/p>/;
-  const timestampPattern = /<time[^>]*datetime="([^"]+)"/;
-
-  const matches = html.match(commentPattern) || [];
-  
-  for (const match of matches.slice(0, 50)) { // Limit to 50 comments per page
-    const userMatch = match.match(userPattern);
-    const contentMatch = match.match(contentPattern);
-    const timestampMatch = match.match(timestampPattern);
-
-    if (contentMatch) {
-      const content = contentMatch[1].replace(/<[^>]*>/g, '').trim();
-      if (content.length > 10) { // Only meaningful comments
-        const languageCode = detectLanguageHeuristic(content);
+  try {
+    console.log('[Reddit Extractor] Processing JSON data from Reddit API');
+    console.log(`[Reddit Extractor] Data length: ${jsonData.length} characters`);
+    
+    // Additional validation for JSON content
+    if (!jsonData || jsonData.trim().length === 0) {
+      console.error('[Reddit Extractor] Empty JSON data received');
+      return comments;
+    }
+    
+    // Check if content looks like HTML instead of JSON
+    if (jsonData.trim().startsWith('<!DOCTYPE') || jsonData.trim().startsWith('<html')) {
+      console.error('[Reddit Extractor] Received HTML content instead of JSON');
+      return comments;
+    }
+    
+    const redditData = JSON.parse(jsonData);
+    console.log('[Reddit Extractor] Successfully parsed JSON data');
+    
+    // Handle Reddit JSON structure - posts are in data.children
+    if (!redditData.data || !redditData.data.children) {
+      console.warn('[Reddit Extractor] No posts found in Reddit JSON response');
+      console.log('[Reddit Extractor] Response structure:', JSON.stringify(redditData, null, 2).substring(0, 500));
+      return comments;
+    }
+    
+    const posts = redditData.data.children;
+    console.log(`[Reddit Extractor] Found ${posts.length} posts to process`);
+    
+    for (const post of posts.slice(0, 30)) { // Limit to 30 posts per page
+      if (!post.data) continue;
+      
+      const postData = post.data;
+      
+      // Extract main post as a comment
+      if (postData.selftext && postData.selftext.trim().length > 10) {
+        const languageCode = detectLanguageHeuristic(postData.selftext);
         console.log('[Reddit Extractor] Using cost-optimized heuristic language detection:', languageCode);
         
         comments.push({
           sessionId: '', // Will be set by caller
           sourceUrl: url,
-          username: userMatch?.[1] || 'anonymous',
-          content,
-          datePosted: timestampMatch ? new Date(timestampMatch[1]) : undefined,
+          anchorUrl: `https://reddit.com${postData.permalink}`,
+          username: postData.author || 'unknown',
+          content: `${postData.title}\n\n${postData.selftext}`.trim(),
+          datePosted: postData.created_utc ? new Date(postData.created_utc * 1000) : undefined,
           languageCode,
           website: 'reddit',
-          metadata: { extractedAt: new Date().toISOString() }
+          metadata: { 
+            extractedAt: new Date().toISOString(),
+            postType: 'post',
+            subreddit: postData.subreddit,
+            score: postData.score || 0,
+            numComments: postData.num_comments || 0,
+            postId: postData.id
+          }
+        });
+      }
+      
+      // Also extract post title as a separate comment if it's meaningful
+      if (postData.title && postData.title.trim().length > 10 && 
+          (!postData.selftext || postData.selftext.trim().length === 0)) {
+        const languageCode = detectLanguageHeuristic(postData.title);
+        
+        comments.push({
+          sessionId: '', // Will be set by caller
+          sourceUrl: url,
+          anchorUrl: `https://reddit.com${postData.permalink}`,
+          username: postData.author || 'unknown',
+          content: postData.title.trim(),
+          datePosted: postData.created_utc ? new Date(postData.created_utc * 1000) : undefined,
+          languageCode,
+          website: 'reddit',
+          metadata: { 
+            extractedAt: new Date().toISOString(),
+            postType: 'title',
+            subreddit: postData.subreddit,
+            score: postData.score || 0,
+            numComments: postData.num_comments || 0,
+            postId: postData.id
+          }
         });
       }
     }
+    
+    console.log(`[Reddit Extractor] Successfully extracted ${comments.length} Reddit posts/comments`);
+    
+  } catch (error) {
+    console.error('[Reddit Extractor] Error parsing Reddit JSON:', error instanceof Error ? error.message : String(error));
   }
 
   return comments;
