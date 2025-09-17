@@ -41,6 +41,27 @@ interface RetryStatus {
   lastErrorType?: string;
 }
 
+interface RateLimitStatus {
+  website: string;
+  isLimited: boolean;
+  quotaUsage?: {
+    requestsThisMinute: number;
+    requestsThisHour: number;
+    requestsThisDay: number;
+    quotaLimits: {
+      requestsPerMinute?: number;
+      requestsPerHour?: number;
+      requestsPerDay?: number;
+    };
+  };
+  cooldownInfo?: {
+    state: string;
+    timeRemainingMs: number;
+    nextRetryAt?: Date;
+    lastErrorType?: string;
+  };
+}
+
 interface WebsiteStats {
   website: string;
   count: number;
@@ -90,6 +111,10 @@ export default function CrawlingProgress({ sessionId }: CrawlingProgressProps) {
   const [successfulUrls, setSuccessfulUrls] = useState<string[]>([]);
   const [failedUrls, setFailedUrls] = useState<string[]>([]);
   const [retryStatuses, setRetryStatuses] = useState<Map<string, RetryStatus>>(new Map());
+  const [rateLimitStatuses, setRateLimitStatuses] = useState<Map<string, RateLimitStatus>>(new Map());
+  const [previousRateLimitStatuses, setPreviousRateLimitStatuses] = useState<Map<string, RateLimitStatus>>(new Map());
+  const [lastToastTimes, setLastToastTimes] = useState<Map<string, number>>(new Map());
+  const [lastRateLimitUpdate, setLastRateLimitUpdate] = useState<Date | null>(null);
   const { toast } = useToast();
 
   const { data: stats, refetch } = useQuery<CrawlStats>({
@@ -355,6 +380,48 @@ export default function CrawlingProgress({ sessionId }: CrawlingProgressProps) {
               retryStatus: newRetryStatuses.get(source.website)
             }))
           );
+        }
+      }
+      
+      if (message.type === 'rate_limit_status') {
+        // Handle enhanced rate limiting status updates
+        if (message.data.rateLimitStatuses) {
+          const newRateLimitStatuses = new Map<string, RateLimitStatus>();
+          message.data.rateLimitStatuses.forEach((status: RateLimitStatus) => {
+            newRateLimitStatuses.set(status.website, status);
+          });
+          
+          // Store previous statuses before updating
+          setPreviousRateLimitStatuses(new Map(rateLimitStatuses));
+          setRateLimitStatuses(newRateLimitStatuses);
+          setLastRateLimitUpdate(new Date(message.data.timestamp));
+          
+          // Show toast notifications only on state transitions (not limited -> limited)
+          const now = Date.now();
+          const TOAST_DEBOUNCE_MS = 3 * 60 * 1000; // 3 minutes debounce per website
+          
+          message.data.rateLimitStatuses.forEach((status: RateLimitStatus) => {
+            const previousStatus = rateLimitStatuses.get(status.website);
+            const lastToastTime = lastToastTimes.get(status.website) || 0;
+            
+            // Only toast on state transitions: not limited -> limited
+            const wasNotLimited = !previousStatus || !previousStatus.isLimited;
+            const isNowLimited = status.isLimited && status.cooldownInfo?.timeRemainingMs > 0;
+            const hasStateChanged = wasNotLimited && isNowLimited;
+            const canShowToast = now - lastToastTime > TOAST_DEBOUNCE_MS;
+            
+            if (hasStateChanged && canShowToast) {
+              const timeRemaining = Math.round(status.cooldownInfo.timeRemainingMs / 1000);
+              toast({
+                title: `${getSourceName(status.website)} Rate Limited`,
+                description: `Waiting ${timeRemaining}s before retry due to API limits`,
+                variant: "default",
+              });
+              
+              // Update last toast time for this website
+              setLastToastTimes(prev => new Map(prev).set(status.website, now));
+            }
+          });
         }
       }
     }
@@ -712,6 +779,132 @@ export default function CrawlingProgress({ sessionId }: CrawlingProgressProps) {
                   )}
                 </div>
               )}
+            </CardContent>
+          </Card>
+        )}
+
+        {/* Rate Limiting Status Section */}
+        {rateLimitStatuses.size > 0 && (
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center gap-x-2">
+                <Clock className="w-4 h-4 text-amber-500" />
+                Rate Limiting Status
+                {lastRateLimitUpdate && (
+                  <span className="text-xs text-muted-foreground font-normal">
+                    Updated {lastRateLimitUpdate.toLocaleTimeString()}
+                  </span>
+                )}
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              {Array.from(rateLimitStatuses.values()).map((rateLimitStatus) => (
+                <div 
+                  key={rateLimitStatus.website}
+                  className={`p-3 rounded-lg border ${
+                    rateLimitStatus.isLimited 
+                      ? 'bg-amber-50 dark:bg-amber-950/20 border-amber-200 dark:border-amber-800' 
+                      : 'bg-green-50 dark:bg-green-950/20 border-green-200 dark:border-green-800'
+                  }`}
+                  data-testid={`rate-limit-${rateLimitStatus.website}`}
+                >
+                  <div className="flex items-start justify-between">
+                    <div className="flex items-center gap-x-3">
+                      <i className={`${getSourceIcon(rateLimitStatus.website)} text-sm`}></i>
+                      <div>
+                        <div className="flex items-center gap-x-2">
+                          <span className="text-sm font-medium">
+                            {getSourceName(rateLimitStatus.website)}
+                          </span>
+                          {rateLimitStatus.isLimited ? (
+                            <span className="px-2 py-1 text-xs bg-amber-100 dark:bg-amber-900 text-amber-800 dark:text-amber-200 rounded-full">
+                              Rate Limited
+                            </span>
+                          ) : (
+                            <span className="px-2 py-1 text-xs bg-green-100 dark:bg-green-900 text-green-800 dark:text-green-200 rounded-full">
+                              Active
+                            </span>
+                          )}
+                        </div>
+                        
+                        {/* Quota Usage Information */}
+                        {rateLimitStatus.quotaUsage && (
+                          <div className="mt-2 space-y-1">
+                            <div className="text-xs text-muted-foreground">Quota Usage:</div>
+                            <div className="grid grid-cols-3 gap-2 text-xs">
+                              {rateLimitStatus.quotaUsage.quotaLimits.requestsPerMinute && (
+                                <div className="flex flex-col">
+                                  <span className="text-muted-foreground">Per Minute</span>
+                                  <span className={`font-mono ${
+                                    rateLimitStatus.quotaUsage.requestsThisMinute >= rateLimitStatus.quotaUsage.quotaLimits.requestsPerMinute
+                                      ? 'text-red-600 dark:text-red-400'
+                                      : rateLimitStatus.quotaUsage.requestsThisMinute >= rateLimitStatus.quotaUsage.quotaLimits.requestsPerMinute * 0.8
+                                      ? 'text-amber-600 dark:text-amber-400'
+                                      : 'text-green-600 dark:text-green-400'
+                                  }`}>
+                                    {rateLimitStatus.quotaUsage.requestsThisMinute}/{rateLimitStatus.quotaUsage.quotaLimits.requestsPerMinute}
+                                  </span>
+                                </div>
+                              )}
+                              {rateLimitStatus.quotaUsage.quotaLimits.requestsPerHour && (
+                                <div className="flex flex-col">
+                                  <span className="text-muted-foreground">Per Hour</span>
+                                  <span className={`font-mono ${
+                                    rateLimitStatus.quotaUsage.requestsThisHour >= rateLimitStatus.quotaUsage.quotaLimits.requestsPerHour
+                                      ? 'text-red-600 dark:text-red-400'
+                                      : rateLimitStatus.quotaUsage.requestsThisHour >= rateLimitStatus.quotaUsage.quotaLimits.requestsPerHour * 0.8
+                                      ? 'text-amber-600 dark:text-amber-400'
+                                      : 'text-green-600 dark:text-green-400'
+                                  }`}>
+                                    {rateLimitStatus.quotaUsage.requestsThisHour}/{rateLimitStatus.quotaUsage.quotaLimits.requestsPerHour}
+                                  </span>
+                                </div>
+                              )}
+                              {rateLimitStatus.quotaUsage.quotaLimits.requestsPerDay && (
+                                <div className="flex flex-col">
+                                  <span className="text-muted-foreground">Per Day</span>
+                                  <span className={`font-mono ${
+                                    rateLimitStatus.quotaUsage.requestsThisDay >= rateLimitStatus.quotaUsage.quotaLimits.requestsPerDay
+                                      ? 'text-red-600 dark:text-red-400'
+                                      : rateLimitStatus.quotaUsage.requestsThisDay >= rateLimitStatus.quotaUsage.quotaLimits.requestsPerDay * 0.8
+                                      ? 'text-amber-600 dark:text-amber-400'
+                                      : 'text-green-600 dark:text-green-400'
+                                  }`}>
+                                    {rateLimitStatus.quotaUsage.requestsThisDay}/{rateLimitStatus.quotaUsage.quotaLimits.requestsPerDay}
+                                  </span>
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                    
+                    {/* Countdown Timer for Rate Limits */}
+                    {rateLimitStatus.cooldownInfo && rateLimitStatus.cooldownInfo.timeRemainingMs > 0 && (
+                      <div className="flex flex-col items-end">
+                        <div className="flex items-center gap-x-2 text-amber-600 dark:text-amber-400">
+                          <AlertCircle className="w-4 h-4" />
+                          <span className="text-sm font-medium">Waiting</span>
+                        </div>
+                        <div className="text-right">
+                          <div className="text-lg font-mono font-bold text-amber-700 dark:text-amber-300">
+                            {formatCountdown(rateLimitStatus.cooldownInfo.timeRemainingMs)}
+                          </div>
+                          <div className="text-xs text-muted-foreground">
+                            until retry
+                          </div>
+                          {rateLimitStatus.cooldownInfo.lastErrorType && (
+                            <div className="text-xs text-muted-foreground mt-1">
+                              Reason: {rateLimitStatus.cooldownInfo.lastErrorType}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              ))}
             </CardContent>
           </Card>
         )}

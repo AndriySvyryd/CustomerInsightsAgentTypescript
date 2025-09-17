@@ -1,4 +1,5 @@
 import { InsertComment } from '@shared/schema';
+import { retryManager } from './retry-manager';
 
 interface StackExchangeQuestion {
   question_id: number;
@@ -224,6 +225,14 @@ export class StackOverflowExtractor {
   }
 
   private async makeApiRequest(url: string): Promise<any> {
+    // Check quota before making request
+    const canMakeRequest = await retryManager.trackRequest('stackoverflow');
+    if (!canMakeRequest) {
+      const quotaDelay = retryManager.calculateQuotaDelay('stackoverflow');
+      console.warn(`[StackOverflow Extractor] Quota exceeded, delaying request by ${quotaDelay}ms`);
+      throw new Error(`StackOverflow API quota exceeded. Please wait ${Math.round(quotaDelay / 1000)} seconds before retrying.`);
+    }
+
     let lastError: Error;
     
     for (let attempt = 0; attempt <= this.rateLimitConfig.maxRetries; attempt++) {

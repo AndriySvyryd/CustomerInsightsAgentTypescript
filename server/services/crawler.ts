@@ -11,9 +11,30 @@ import path from "path";
 import { fileURLToPath } from "url";
 
 interface CrawlUpdate {
-  type: 'progress' | 'comment' | 'error' | 'complete' | 'retry_status';
+  type: 'progress' | 'comment' | 'error' | 'complete' | 'retry_status' | 'rate_limit_status';
   sessionId: string;
   data: any;
+}
+
+interface RateLimitStatus {
+  website: string;
+  isLimited: boolean;
+  quotaUsage?: {
+    requestsThisMinute: number;
+    requestsThisHour: number;
+    requestsThisDay: number;
+    quotaLimits: {
+      requestsPerMinute?: number;
+      requestsPerHour?: number;
+      requestsPerDay?: number;
+    };
+  };
+  cooldownInfo?: {
+    state: string;
+    timeRemainingMs: number;
+    nextRetryAt?: Date;
+    lastErrorType?: string;
+  };
 }
 
 export class CrawlerService {
@@ -25,6 +46,11 @@ export class CrawlerService {
     lastActiveWebsite?: string;
   }>();
   private stackoverflowExtractor = new StackOverflowExtractor();
+  
+  // Throttling for rate limit status broadcasts
+  private rateLimitBroadcastTimers = new Map<string, NodeJS.Timeout>();
+  private lastRateLimitBroadcast = new Map<string, number>();
+  private readonly RATE_LIMIT_BROADCAST_INTERVAL_MS = 5000; // 5 seconds
 
   // Helper method to broadcast retry status updates
   private async broadcastRetryStatus(sessionId: string, onUpdate: (update: CrawlUpdate) => void): Promise<void> {
@@ -34,6 +60,83 @@ export class CrawlerService {
       sessionId,
       data: { cooldowns: cooldownStatuses }
     });
+  }
+
+  // Enhanced method to broadcast comprehensive rate limiting status
+  private async broadcastRateLimitStatus(sessionId: string, onUpdate: (update: CrawlUpdate) => void, websites?: string[]): Promise<void> {
+    const session = await storage.getResearchSession(sessionId);
+    const allWebsites = websites || session?.websites || ['reddit', 'twitter', 'youtube', 'stackoverflow'];
+    
+    const rateLimitStatuses: RateLimitStatus[] = [];
+    
+    for (const website of allWebsites) {
+      // Get quota usage information
+      const quotaUsage = retryManager.getQuotaUsage(website);
+      const config = retryManager.getConfigForWebsite(website);
+      
+      // Get cooldown information
+      const cooldownInfo = await retryManager.getCooldownTimeRemaining(sessionId, website);
+      const cooldownData = await storage.getCrawlCooldown(sessionId, website);
+      
+      const status: RateLimitStatus = {
+        website,
+        isLimited: cooldownInfo > 0 || (quotaUsage ? retryManager.calculateQuotaDelay(website) > 0 : false),
+        quotaUsage: quotaUsage ? {
+          requestsThisMinute: quotaUsage.requestsThisMinute,
+          requestsThisHour: quotaUsage.requestsThisHour,
+          requestsThisDay: quotaUsage.requestsThisDay,
+          quotaLimits: config.quotaLimits || {}
+        } : undefined,
+        cooldownInfo: cooldownData ? {
+          state: cooldownData.state,
+          timeRemainingMs: cooldownInfo,
+          nextRetryAt: cooldownData.nextRetryAt || undefined,
+          lastErrorType: cooldownData.lastErrorType || undefined
+        } : undefined
+      };
+      
+      rateLimitStatuses.push(status);
+    }
+    
+    onUpdate({
+      type: 'rate_limit_status',
+      sessionId,
+      data: { 
+        rateLimitStatuses,
+        timestamp: new Date(),
+        refreshIntervalMs: 5000 // Suggest UI refresh every 5 seconds for countdown timers
+      }
+    });
+  }
+
+  // Throttled rate limit status broadcast to reduce WebSocket traffic
+  private scheduleRateLimitBroadcast(sessionId: string, onUpdate: (update: CrawlUpdate) => void): void {
+    const now = Date.now();
+    const lastBroadcast = this.lastRateLimitBroadcast.get(sessionId) || 0;
+    
+    // If enough time has passed since last broadcast, broadcast immediately
+    if (now - lastBroadcast > this.RATE_LIMIT_BROADCAST_INTERVAL_MS) {
+      this.broadcastRateLimitStatus(sessionId, onUpdate).catch(error => {
+        console.error(`[CrawlerService] Error in rate limit broadcast for session ${sessionId}:`, error);
+      });
+      this.lastRateLimitBroadcast.set(sessionId, now);
+      return;
+    }
+    
+    // Otherwise, schedule a broadcast if one isn't already scheduled
+    if (!this.rateLimitBroadcastTimers.has(sessionId)) {
+      const timeUntilNextBroadcast = this.RATE_LIMIT_BROADCAST_INTERVAL_MS - (now - lastBroadcast);
+      
+      const timer = setTimeout(() => {
+        this.broadcastRateLimitStatus(sessionId, onUpdate).catch(error => {
+          console.error(`[CrawlerService] Error in scheduled rate limit broadcast for session ${sessionId}:`, error);
+        });
+        this.lastRateLimitBroadcast.set(sessionId, Date.now());
+        this.rateLimitBroadcastTimers.delete(sessionId);
+      }, timeUntilNextBroadcast);
+      
+      this.rateLimitBroadcastTimers.set(sessionId, timer);
+    }
   }
 
   async startCrawling(
@@ -330,6 +433,9 @@ export class CrawlerService {
           sessionId,
           data: { currentUrl: crawlItem.url, website: crawlItem.website }
         });
+        
+        // Schedule throttled rate limiting status broadcast to reduce WebSocket traffic
+        this.scheduleRateLimitBroadcast(sessionId, onUpdate);
 
         // Check if website is in cooldown before attempting to crawl
         const cooldownBefore = await storage.getCrawlCooldown(sessionId, crawlItem.website);
@@ -530,6 +636,9 @@ export class CrawlerService {
 
           // Always broadcast updated retry status after error handling
           await this.broadcastRetryStatus(sessionId, onUpdate);
+          
+          // Also schedule throttled rate limiting status broadcast
+          this.scheduleRateLimitBroadcast(sessionId, onUpdate);
 
           consecutiveFailures++;
         }
@@ -555,6 +664,14 @@ export class CrawlerService {
     // Clean up progress tracking and active workers
     this.sessionProgress.delete(sessionId);
     this.activeWorkers.delete(sessionId);
+    
+    // Clean up throttling timers to prevent memory leaks
+    const timer = this.rateLimitBroadcastTimers.get(sessionId);
+    if (timer) {
+      clearTimeout(timer);
+      this.rateLimitBroadcastTimers.delete(sessionId);
+    }
+    this.lastRateLimitBroadcast.delete(sessionId);
   }
 
   async pauseCrawling(sessionId: string): Promise<void> {

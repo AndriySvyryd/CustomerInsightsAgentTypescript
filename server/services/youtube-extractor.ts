@@ -1,4 +1,5 @@
 import { getBrowserPool } from './browser-pool';
+import { retryManager } from './retry-manager';
 import type { InsertComment } from '@shared/schema';
 
 interface ExtractedYouTubeComment {
@@ -766,6 +767,13 @@ export class YoutubeExtractor {
   }
 
   private async extractCommentsFallback(url: string, sessionId: string): Promise<InsertComment[]> {
+    // Check quota before making request
+    const canMakeRequest = await retryManager.trackRequest('youtube');
+    if (!canMakeRequest) {
+      const quotaDelay = retryManager.calculateQuotaDelay('youtube');
+      console.warn(`[YouTube Extractor] Quota exceeded, delaying request by ${quotaDelay}ms`);
+      throw new Error(`YouTube API quota exceeded. Please wait ${Math.round(quotaDelay / 1000)} seconds before retrying.`);
+    }
     console.log(`[YouTube Extractor] Using YouTube Data API fallback for URL: ${url}`);
     
     try {

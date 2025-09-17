@@ -1,4 +1,5 @@
 // Using built-in fetch API (Node.js 18+)
+import { retryManager } from './retry-manager';
 
 interface RedditToken {
   access_token?: string;
@@ -100,6 +101,14 @@ export class RedditAuthService {
   }
 
   async makeAuthenticatedRequest(url: string): Promise<Response> {
+    // Check quota before making request
+    const canMakeRequest = await retryManager.trackRequest('reddit');
+    if (!canMakeRequest) {
+      const quotaDelay = retryManager.calculateQuotaDelay('reddit');
+      console.warn(`[Reddit Auth] Quota exceeded, delaying request by ${quotaDelay}ms`);
+      throw new Error(`Reddit API quota exceeded. Please wait ${Math.round(quotaDelay / 1000)} seconds before retrying.`);
+    }
+
     const token = await this.getAccessToken();
     
     // Convert reddit.com URLs to oauth.reddit.com
@@ -113,16 +122,13 @@ export class RedditAuthService {
       },
     });
 
-    // Handle rate limiting
+    // Enhanced rate limiting handling
     if (response.status === 429) {
       const retryAfter = response.headers.get('retry-after');
       const waitTime = retryAfter ? parseInt(retryAfter) * 1000 : 60000; // Default to 1 minute
       
-      console.warn(`[Reddit Auth] Rate limited, waiting ${waitTime}ms`);
-      await new Promise(resolve => setTimeout(resolve, waitTime));
-      
-      // Retry once
-      return this.makeAuthenticatedRequest(url);
+      console.warn(`[Reddit Auth] Rate limited (429), server suggested waiting ${waitTime}ms`);
+      throw new Error(`Reddit API rate limit exceeded (429). Retry after ${Math.round(waitTime / 1000)} seconds.`);
     }
 
     return response;

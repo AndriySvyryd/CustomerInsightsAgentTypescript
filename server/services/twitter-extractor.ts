@@ -1,4 +1,5 @@
 import { getBrowserPool } from './browser-pool';
+import { retryManager } from './retry-manager';
 import type { InsertComment } from '@shared/schema';
 
 interface XAPITweet {
@@ -601,6 +602,14 @@ export class TwitterExtractor {
   }
 
   private async extractTweetsViaAPI(url: string, sessionId: string): Promise<InsertComment[]> {
+    // Check quota before making request
+    const canMakeRequest = await retryManager.trackRequest('twitter');
+    if (!canMakeRequest) {
+      const quotaDelay = retryManager.calculateQuotaDelay('twitter');
+      console.warn(`[Twitter Extractor] Quota exceeded, delaying request by ${quotaDelay}ms`);
+      throw new Error(`Twitter API quota exceeded. Please wait ${Math.round(quotaDelay / 1000)} seconds before retrying.`);
+    }
+
     const bearerToken = process.env.X_BEARER_TOKEN;
     if (!bearerToken) {
       throw new Error('X_BEARER_TOKEN environment variable is required for X API access');
@@ -628,6 +637,16 @@ export class TwitterExtractor {
         'Content-Type': 'application/json'
       }
     });
+
+    // Enhanced rate limit detection for Twitter API
+    if (response.status === 429) {
+      const resetTime = response.headers.get('x-rate-limit-reset');
+      const remaining = response.headers.get('x-rate-limit-remaining');
+      const limit = response.headers.get('x-rate-limit-limit');
+      
+      console.warn(`[Twitter Extractor] Rate limited - Limit: ${limit}, Remaining: ${remaining}, Reset: ${resetTime}`);
+      throw new Error(`Twitter API rate limit exceeded (429). Remaining: ${remaining}/${limit}`);
+    }
 
     if (!response.ok) {
       const errorText = await response.text();
