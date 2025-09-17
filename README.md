@@ -48,6 +48,12 @@ REDDIT_USERNAME=your_reddit_username
 REDDIT_PASSWORD=your_reddit_password
 ```
 
+**How to set up Reddit App:**
+1. Go to https://www.reddit.com/prefs/apps
+2. Create a new app and **select "script" as the app type**
+3. Note the client ID and secret
+4. Add credentials to environment variables
+
 ### Twitter/X API
 ```
 X_BEARER_TOKEN=your_twitter_bearer_token
@@ -94,18 +100,18 @@ STACKEXCHANGE_API_KEY=your_stackexchange_api_key
 SESSION_SECRET=your_session_secret_key
 ```
 
+**How to generate SESSION_SECRET:**
+1. Generate a random string of at least 32 characters
+2. You can use: `openssl rand -base64 32` or `node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"`
+3. Or use any secure random string generator
+4. Keep this secret secure and never share it publicly
+
 ## Setup Instructions
 
 ### Prerequisites
 - Node.js 18+ 
 - PostgreSQL database (Neon serverless recommended)
 - API keys for external services
-
-### Reddit App Setup (Required)
-1. Go to https://www.reddit.com/prefs/apps
-2. Create a new app and **select "script" as the app type**
-3. Note the client ID and secret
-4. Add credentials to environment variables
 
 ### Installation
 
