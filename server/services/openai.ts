@@ -39,7 +39,7 @@ export class OpenAIService {
       console.log(`OpenAI API call with context length: ${contextText.length} characters`);
       
       const response = await openai.chat.completions.create({
-        model: "gpt-4o-mini", // Using gpt-4o-mini instead of gpt-5-mini due to token issues
+        model: "gpt-5-mini", // Using gpt-5-mini as requested
         messages: [
           {
             role: "system",
