@@ -52,9 +52,12 @@ export class VectorDbService {
       console.log('Question embedding generated successfully', questionEmbedding ? questionEmbedding.length : 'null');
 
       // Use vector search to find relevant comments
-      // Start with very small number of comments to avoid token issues
-      // Some comments are up to 2000 characters each, so be very conservative
-      const maxComments = 15; // Start with just 15 comments to ensure success
+      // gpt-4o-mini has good token handling, start with reasonable context size
+      // Calculate context size and adjust matches to fit within token limit
+      // Estimate ~4 tokens per character (approximate)
+      const maxContextChars = 50000; // Reasonable starting limit for character count
+      const avgCharsPerComment = 250; // Realistic estimate based on actual data (238 avg)
+      const maxComments = Math.floor(maxContextChars / avgCharsPerComment);
 
       console.log(`Searching for vector matches with limit ${maxComments}...`);
       const vectorMatches = await storage.searchCommentsByVector(
@@ -109,12 +112,6 @@ export class VectorDbService {
       let selectedComments = vectorMatches.slice(
         0,
         Math.min(maxComments, vectorMatches.length),
-      );
-
-      // Prepare context from vector search results
-      const context = selectedComments.map(
-        (comment) =>
-          `Source: ${comment.sourceUrl}\nUser: ${comment.username || "Anonymous"}\nContent: ${comment.content}`,
       );
 
       // Generate answer using OpenAI with retry mechanism for length issues
