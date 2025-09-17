@@ -72,23 +72,23 @@ app.use((req, res, next) => {
     // setting up all the other routes so the catch-all route
     // doesn't interfere with the other routes
     // Setup Vite AFTER server is bound so HMR can read the correct port
-    // Temporarily disable REPL_ID to prevent Cartographer plugin from interfering with HMR
-    const savedReplId = process.env.REPL_ID;
-    delete process.env.REPL_ID;
-    
-    try {
-      const { setupVite, serveStatic } = await import("./vite");
+    if (app.get("env") === "development") {
+      // Temporarily disable REPL_ID to prevent Cartographer plugin from interfering with HMR
+      const savedReplId = process.env.REPL_ID;
+      delete process.env.REPL_ID;
       
-      if (app.get("env") === "development") {
+      try {
+        const { setupVite } = await import("./vite");
         await setupVite(app, server);
-      } else {
-        serveStatic(app);
+      } finally {
+        // Restore REPL_ID
+        if (savedReplId) {
+          process.env.REPL_ID = savedReplId;
+        }
       }
-    } finally {
-      // Restore REPL_ID
-      if (savedReplId) {
-        process.env.REPL_ID = savedReplId;
-      }
+    } else {
+      const { serveStatic } = await import("./vite");
+      serveStatic(app);
     }
     
     log(`serving on port ${port}`);
