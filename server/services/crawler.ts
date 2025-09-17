@@ -1,7 +1,7 @@
 import { Worker } from "worker_threads";
 import { storage } from "../storage";
 import { vectorDbService } from "./vectordb";
-// Removed OpenAI dependency to eliminate LLM costs
+import { openaiService } from "./openai";
 import { getTwitterExtractor } from "./twitter-extractor";
 import { getYoutubeExtractor } from "./youtube-extractor";
 import { StackOverflowExtractor } from "./stackoverflow-extractor";
@@ -414,17 +414,28 @@ export class CrawlerService {
         const crawlItem = await storage.getNextCrawlItem(sessionId);
         
         if (!crawlItem) {
-          // No more items to process
-          // COST OPTIMIZATION: Embedding generation disabled to reduce OpenAI costs
-          console.log(`[COST OPTIMIZATION] Skipping embedding generation for session ${sessionId} to reduce OpenAI costs`);
+          // No more items to process - generate embeddings for all comments
+          console.log(`Crawling completed, generating embeddings for session ${sessionId}...`);
           
-          await storage.updateResearchSession(sessionId, { status: 'completed' });
+          try {
+            await this.generateEmbeddingsForSession(sessionId, onUpdate);
+            
+            await storage.updateResearchSession(sessionId, { status: 'completed' });
+            
+            onUpdate({
+              type: 'complete',
+              sessionId,
+              data: { message: 'Crawling and embedding generation completed successfully' }
+            });
+          } catch (error) {
+            console.error('Failed to generate embeddings:', error);
+            onUpdate({
+              type: 'error',
+              sessionId,
+              data: { message: 'Embedding generation failed', error: error instanceof Error ? error.message : String(error) }
+            });
+          }
           
-          onUpdate({
-            type: 'complete',
-            sessionId,
-            data: { message: 'Crawling completed (embeddings disabled for cost optimization)' }
-          });
           hasProcessableItems = false;
           break;
         }
@@ -1103,6 +1114,68 @@ export class CrawlerService {
     }
 
     return comments;
+  }
+
+  // Generate embeddings for all comments in a session that don't have embeddings
+  private async generateEmbeddingsForSession(sessionId: string, onUpdate: (update: CrawlUpdate) => void): Promise<void> {
+    console.log(`Generating embeddings for session ${sessionId}...`);
+    
+    try {
+      // Get all comments for the session that don't have embeddings
+      const commentsWithoutEmbeddings = await storage.getCommentsWithoutEmbeddings(sessionId);
+      
+      if (commentsWithoutEmbeddings.length === 0) {
+        console.log('No comments need embedding generation');
+        return;
+      }
+      
+      console.log(`Generating embeddings for ${commentsWithoutEmbeddings.length} comments...`);
+      
+      // Generate embeddings in batches to avoid overwhelming the API
+      const batchSize = 10;
+      let processed = 0;
+      
+      for (let i = 0; i < commentsWithoutEmbeddings.length; i += batchSize) {
+        const batch = commentsWithoutEmbeddings.slice(i, i + batchSize);
+        
+        // Process batch in parallel for efficiency
+        const embeddingPromises = batch.map(async (comment) => {
+          try {
+            const embedding = await openaiService.createEmbedding(comment.content);
+            await storage.updateCommentEmbedding(comment.id, embedding);
+            processed++;
+            
+            // Send progress update every few items
+            if (processed % 5 === 0 || processed === commentsWithoutEmbeddings.length) {
+              onUpdate({
+                type: 'progress',
+                sessionId,
+                data: { 
+                  message: `Generated embeddings for ${processed}/${commentsWithoutEmbeddings.length} comments`,
+                  embeddingProgress: { processed, total: commentsWithoutEmbeddings.length }
+                }
+              });
+            }
+          } catch (error) {
+            console.error(`Failed to generate embedding for comment ${comment.id}:`, error);
+            // Continue with other comments even if one fails
+          }
+        });
+        
+        await Promise.all(embeddingPromises);
+        
+        // Small delay between batches to be respectful to API limits
+        if (i + batchSize < commentsWithoutEmbeddings.length) {
+          await new Promise(resolve => setTimeout(resolve, 500));
+        }
+      }
+      
+      console.log(`Successfully generated embeddings for ${processed} comments`);
+      
+    } catch (error) {
+      console.error('Error generating embeddings for session:', error);
+      throw error;
+    }
   }
 
   /**

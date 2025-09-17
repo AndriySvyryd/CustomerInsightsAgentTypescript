@@ -128,6 +128,13 @@ export class DatabaseStorage implements IStorage {
       .where(and(eq(comments.sessionId, sessionId), sql`${comments.embedding} IS NOT NULL`));
   }
 
+  async getCommentsWithoutEmbeddings(sessionId: string): Promise<Comment[]> {
+    return await db
+      .select()
+      .from(comments)
+      .where(and(eq(comments.sessionId, sessionId), sql`${comments.embedding} IS NULL`));
+  }
+
   async updateCommentEmbedding(id: string, embedding: number[]): Promise<void> {
     await db
       .update(comments)
