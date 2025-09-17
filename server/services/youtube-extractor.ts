@@ -681,7 +681,6 @@ export class YoutubeExtractor {
       // Apply keyword filtering centrally for both browser and API paths
       if (!this.containsRelevantKeywords(ytComment.content, sourceUrl, searchKeywords)) {
         filteredOutCount++;
-        console.log(`[YouTube Extractor] Filtered out comment (no relevant keywords): ${ytComment.content.slice(0, 50)}...`);
         continue;
       }
 
