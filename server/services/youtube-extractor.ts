@@ -953,7 +953,8 @@ export class YoutubeExtractor {
         const video = searchData.items[i];
         const videoId = video.id.videoId;
         const videoTitle = video.snippet.title;
-        const videoUrl = `https://www.youtube.com/watch?v=${videoId}`;
+        // Preserve the original search URL to maintain keyword context
+        const videoUrl = searchUrl; // Use original search URL instead of direct video URL
         
         console.log(`Extracting comments from video: ${videoTitle} (${videoId})`);
 
