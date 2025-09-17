@@ -69,7 +69,7 @@ export default function SubredditSelector({ sessionId, onSelectionComplete, onSt
       setSelectedSubreddits(selected);
       onSelectionComplete(selected.length);
     }
-  }, [existingSelections, onSelectionComplete]);
+  }, [existingSelections]); // Remove onSelectionComplete from dependencies to prevent unnecessary re-runs
 
   // Discover subreddits mutation
   const discoverMutation = useMutation({
@@ -185,16 +185,20 @@ export default function SubredditSelector({ sessionId, onSelectionComplete, onSt
   };
 
   const handleSaveSelections = () => {
-    if (selectedSubreddits.length === 0) {
-      toast({
-        title: "No selections",
-        description: "Please select at least one subreddit to proceed.",
-        variant: "destructive",
-      });
-      return;
-    }
+    // Use a callback to ensure we get the most current state
+    setSelectedSubreddits(currentSelected => {
+      if (currentSelected.length === 0) {
+        toast({
+          title: "No selections",
+          description: "Please select at least one subreddit to proceed.",
+          variant: "destructive",
+        });
+        return currentSelected; // Return unchanged state
+      }
 
-    saveSelectionsMutation.mutate(selectedSubreddits);
+      saveSelectionsMutation.mutate(currentSelected);
+      return currentSelected; // Return unchanged state
+    });
   };
 
   const formatSubscriberCount = (count: number): string => {
