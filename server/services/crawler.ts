@@ -6,7 +6,8 @@ import { getTwitterExtractor } from "./twitter-extractor";
 import { getYoutubeExtractor } from "./youtube-extractor";
 import { StackOverflowExtractor } from "./stackoverflow-extractor";
 import { retryManager } from "./retry-manager";
-import type { ResearchSession, InsertCrawlQueue } from "@shared/schema";
+import { googleSearchService } from "./googleSearch";
+import type { ResearchSession, InsertCrawlQueue, CustomDomain } from "@shared/schema";
 import path from "path";
 import { fileURLToPath } from "url";
 
@@ -208,14 +209,12 @@ export class CrawlerService {
       }
     }
 
-    // Add custom websites
-    for (const customUrl of safeCustomWebsites) {
-      crawlItems.push({
-        sessionId,
-        url: customUrl,
-        website: 'custom'
-      });
-    }
+    console.log(`[DEBUG] About to call generateCustomWebsiteUrls for session ${sessionId}, customWebsites:`, session.customWebsites);
+    
+    // Add custom websites using Google Search API to find relevant pages
+    await this.generateCustomWebsiteUrls(sessionId, session, searchTerms, crawlItems);
+    
+    console.log(`[DEBUG] After generateCustomWebsiteUrls, crawlItems count: ${crawlItems.length}`);
 
     // Add all URLs to crawl queue
     for (const item of crawlItems) {
@@ -377,6 +376,114 @@ export class CrawlerService {
         url: `stackexchange://api/tags/javascript`,
         website: 'stackoverflow'
       }];
+    }
+  }
+
+  private async generateCustomWebsiteUrls(sessionId: string, session: any, searchTerms: string, crawlItems: InsertCrawlQueue[]): Promise<void> {
+    console.log(`[DEBUG] generateCustomWebsiteUrls called for session ${sessionId}`);
+    try {
+      const { customWebsites } = session;
+      const safeCustomWebsites = customWebsites || [];
+      
+      // Extract custom domains from session metadata
+      let customDomains: CustomDomain[] = [];
+      
+      if (session.metadata && typeof session.metadata === 'object' && session.metadata !== null) {
+        const metadata = session.metadata as any;
+        if (metadata.customDomains && Array.isArray(metadata.customDomains)) {
+          customDomains = metadata.customDomains;
+        }
+      }
+      
+      // If no custom domains in metadata, create them from customWebsites
+      if (customDomains.length === 0 && safeCustomWebsites.length > 0) {
+        console.log(`[Custom Websites] No custom domains in metadata, extracting from URLs`);
+        for (const url of safeCustomWebsites) {
+          try {
+            const parsedUrl = new URL(url);
+            customDomains.push({
+              originalUrl: url,
+              domain: parsedUrl.hostname
+            });
+          } catch (urlError) {
+            console.warn(`[Custom Websites] Skipping invalid URL: ${url}`, urlError instanceof Error ? urlError.message : 'Unknown error');
+          }
+        }
+      }
+      
+      if (customDomains.length === 0) {
+        console.log(`[Custom Websites] No custom domains found for session ${sessionId}`);
+        return;
+      }
+      
+      console.log(`[Custom Websites] Processing ${customDomains.length} custom domains with search terms: "${searchTerms}"`);
+      
+      // Use Google Search API to find relevant pages for each domain
+      for (const customDomain of customDomains) {
+        const { domain, originalUrl } = customDomain;
+        const maxResults = 15; // Limit results per domain
+        
+        try {
+          console.log(`[Custom Websites] Searching for "${searchTerms}" on domain: ${domain}`);
+          
+          // Use Google Search Service to find relevant pages on this domain
+          const foundUrls = await googleSearchService.searchSite(domain, searchTerms, maxResults);
+          
+          if (foundUrls.length > 0) {
+            console.log(`[Custom Websites] Found ${foundUrls.length} URLs on ${domain}`);
+            
+            // Add each found URL to crawl queue
+            for (const url of foundUrls) {
+              crawlItems.push({
+                sessionId,
+                url,
+                website: 'custom'
+              });
+            }
+          } else {
+            console.log(`[Custom Websites] No relevant URLs found on ${domain}, using original URL as fallback`);
+            
+            // Fallback: Add original URL if search returns no results
+            crawlItems.push({
+              sessionId,
+              url: originalUrl,
+              website: 'custom'
+            });
+          }
+        } catch (searchError) {
+          console.warn(`[Custom Websites] Search failed for domain ${domain}:`, searchError instanceof Error ? searchError.message : 'Unknown error');
+          
+          // Fallback: Add original URL if search fails
+          console.log(`[Custom Websites] Adding original URL as fallback: ${originalUrl}`);
+          crawlItems.push({
+            sessionId,
+            url: originalUrl,
+            website: 'custom'
+          });
+        }
+        
+        // Add small delay between domain searches to be respectful to Google Search API
+        if (customDomains.indexOf(customDomain) < customDomains.length - 1) {
+          await new Promise(resolve => setTimeout(resolve, 1000)); // 1 second delay
+        }
+      }
+      
+      console.log(`[Custom Websites] Completed processing custom domains, added URLs to crawl queue`);
+      
+    } catch (error) {
+      console.error(`[Custom Websites] Error processing custom websites for session ${sessionId}:`, error);
+      
+      // Emergency fallback: Add original URLs from customWebsites if they exist
+      const { customWebsites } = session;
+      const safeCustomWebsites = customWebsites || [];
+      
+      for (const customUrl of safeCustomWebsites) {
+        crawlItems.push({
+          sessionId,
+          url: customUrl,
+          website: 'custom'
+        });
+      }
     }
   }
 
