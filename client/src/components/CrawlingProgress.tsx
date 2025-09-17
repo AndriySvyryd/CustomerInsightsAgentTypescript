@@ -102,6 +102,19 @@ const truncateUrl = (url: string, maxLength = 60): string => {
   }
 };
 
+// Utility function to convert timeframe to human-readable text
+const formatTimeframe = (timeframe: string): string => {
+  const timeframeMap: Record<string, string> = {
+    'last_7_days': 'Last 7 days',
+    'last_30_days': 'Last 30 days',
+    'last_3_months': 'Last 3 months',
+    'last_6_months': 'Last 6 months',
+    'last_year': 'Last year'
+  };
+  
+  return timeframeMap[timeframe] || timeframe;
+};
+
 export default function CrawlingProgress({ sessionId }: CrawlingProgressProps) {
   const [sourceProgress, setSourceProgress] = useState<SourceProgress[]>([]);
   const [startTime, setStartTime] = useState<Date | null>(null);
@@ -132,12 +145,13 @@ export default function CrawlingProgress({ sessionId }: CrawlingProgressProps) {
     refetchInterval: 60000, // Even less frequent since subreddits don't change during crawling
   });
 
-  // Fetch session data to get selected websites
+  // Fetch session data to get selected websites and timeframe
   const { data: session } = useQuery<{
     id: string;
     websites: string[];
     product: string;
     status: string;
+    timeframe: string;
   }>({
     queryKey: ['/api/sessions', sessionId],
     refetchInterval: 60000, // Session data doesn't change during crawling
@@ -406,12 +420,12 @@ export default function CrawlingProgress({ sessionId }: CrawlingProgressProps) {
             
             // Only toast on state transitions: not limited -> limited
             const wasNotLimited = !previousStatus || !previousStatus.isLimited;
-            const isNowLimited = status.isLimited && status.cooldownInfo?.timeRemainingMs > 0;
+            const isNowLimited = status.isLimited && (status.cooldownInfo?.timeRemainingMs || 0) > 0;
             const hasStateChanged = wasNotLimited && isNowLimited;
             const canShowToast = now - lastToastTime > TOAST_DEBOUNCE_MS;
             
             if (hasStateChanged && canShowToast) {
-              const timeRemaining = Math.round(status.cooldownInfo.timeRemainingMs / 1000);
+              const timeRemaining = Math.round((status.cooldownInfo?.timeRemainingMs || 0) / 1000);
               toast({
                 title: `${getSourceName(status.website)} Rate Limited`,
                 description: `Waiting ${timeRemaining}s before retry due to API limits`,
@@ -492,6 +506,11 @@ export default function CrawlingProgress({ sessionId }: CrawlingProgressProps) {
               <Clock className="w-4 h-4" />
               <span data-testid="text-duration">{formatDuration(duration)}</span>
             </div>
+            {session?.timeframe && (
+              <div className="text-xs font-medium text-foreground" data-testid="text-timeframe">
+                Timeframe: {formatTimeframe(session.timeframe)}
+              </div>
+            )}
             {startTime && (
               <div className="text-xs">
                 Started: {startTime.toLocaleTimeString()}

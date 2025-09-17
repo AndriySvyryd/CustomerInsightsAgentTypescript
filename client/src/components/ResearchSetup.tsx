@@ -308,7 +308,7 @@ export default function ResearchSetup({ onSessionCreated, onCancel }: ResearchSe
               render={({ field }) => (
                 <FormItem>
                   <FormLabel>Time Frame</FormLabel>
-                  <Select onValueChange={field.onChange} defaultValue={field.value}>
+                  <Select onValueChange={field.onChange} value={field.value}>
                     <FormControl>
                       <SelectTrigger data-testid="select-timeframe">
                         <SelectValue placeholder="Select timeframe" />
