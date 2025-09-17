@@ -1,6 +1,59 @@
 import { getBrowserPool } from './browser-pool';
 import type { InsertComment } from '@shared/schema';
 
+interface XAPITweet {
+  id: string;
+  text: string;
+  created_at: string;
+  author_id: string;
+  public_metrics?: {
+    retweet_count: number;
+    like_count: number;
+    reply_count: number;
+    quote_count: number;
+  };
+  context_annotations?: Array<{
+    domain: {
+      id: string;
+      name: string;
+      description: string;
+    };
+    entity: {
+      id: string;
+      name: string;
+      description: string;
+    };
+  }>;
+}
+
+interface XAPIUser {
+  id: string;
+  username: string;
+  name: string;
+  public_metrics?: {
+    followers_count: number;
+    following_count: number;
+    tweet_count: number;
+    listed_count: number;
+  };
+}
+
+interface XAPIResponse {
+  data?: XAPITweet[];
+  includes?: {
+    users?: XAPIUser[];
+  };
+  meta?: {
+    result_count: number;
+    next_token?: string;
+  };
+  errors?: Array<{
+    title: string;
+    detail: string;
+    type: string;
+  }>;
+}
+
 interface ExtractedTweet {
   username: string;
   content: string;
@@ -92,8 +145,22 @@ export class TwitterExtractor {
 
   async extractTweets(url: string, sessionId: string): Promise<InsertComment[]> {
     return this.circuitBreaker.execute(async () => {
-      const browserPool = getBrowserPool();
+      // Check if X API Bearer Token is available
+      const bearerToken = process.env.X_BEARER_TOKEN;
+      if (bearerToken) {
+        console.log('[Twitter Extractor] Using X API for real-time tweet extraction');
+        try {
+          return await this.extractTweetsViaAPI(url, sessionId);
+        } catch (error) {
+          console.warn('[Twitter Extractor] X API extraction failed, falling back to browser extraction:', error instanceof Error ? error.message : String(error));
+          // Fall back to browser extraction if API fails
+        }
+      } else {
+        console.log('[Twitter Extractor] No X API Bearer Token found, using browser extraction');
+      }
       
+      // Browser extraction fallback
+      const browserPool = getBrowserPool();
       const browserSupported = await browserPool.isBrowserSupported();
       if (!browserSupported) {
         console.warn('Browser functionality unavailable, using fallback Twitter extraction');
@@ -531,6 +598,133 @@ export class TwitterExtractor {
     // Cost-optimized heuristic detection only - no OpenAI calls
     console.log('[Twitter Extractor] Using cost-optimized heuristic batch language detection');
     return contents.map(content => this.detectLanguageHeuristic(content));
+  }
+
+  private async extractTweetsViaAPI(url: string, sessionId: string): Promise<InsertComment[]> {
+    const bearerToken = process.env.X_BEARER_TOKEN;
+    if (!bearerToken) {
+      throw new Error('X_BEARER_TOKEN environment variable is required for X API access');
+    }
+
+    console.log(`[Twitter Extractor] Extracting tweets via X API from: ${url}`);
+
+    // Extract search query from URL or use generic search
+    const searchQuery = this.extractSearchQueryFromUrl(url);
+    console.log(`[Twitter Extractor] Using search query: ${searchQuery}`);
+
+    // Make API request to X API v2
+    const apiUrl = 'https://api.twitter.com/2/tweets/search/recent';
+    const params = new URLSearchParams({
+      query: searchQuery,
+      max_results: '50', // Maximum allowed for basic access
+      'tweet.fields': 'created_at,public_metrics,context_annotations,author_id',
+      'user.fields': 'username,name,public_metrics',
+      expansions: 'author_id'
+    });
+
+    const response = await fetch(`${apiUrl}?${params}`, {
+      headers: {
+        'Authorization': `Bearer ${bearerToken}`,
+        'Content-Type': 'application/json'
+      }
+    });
+
+    if (!response.ok) {
+      const errorText = await response.text();
+      console.error(`[Twitter Extractor] X API request failed (${response.status}):`, errorText);
+      throw new Error(`X API request failed: ${response.status} ${response.statusText}`);
+    }
+
+    const data: XAPIResponse = await response.json();
+    
+    if (data.errors && data.errors.length > 0) {
+      console.warn('[Twitter Extractor] X API returned errors:', data.errors);
+    }
+
+    if (!data.data || data.data.length === 0) {
+      console.log('[Twitter Extractor] No tweets found for search query');
+      return [];
+    }
+
+    // Create user lookup map
+    const userMap = new Map<string, XAPIUser>();
+    if (data.includes?.users) {
+      for (const user of data.includes.users) {
+        userMap.set(user.id, user);
+      }
+    }
+
+    // Convert X API tweets to InsertComment format
+    const comments: InsertComment[] = [];
+    for (const tweet of data.data) {
+      const user = userMap.get(tweet.author_id);
+      const languageCode = this.detectLanguageHeuristic(tweet.text);
+
+      comments.push({
+        sessionId,
+        sourceUrl: url,
+        anchorUrl: `https://twitter.com/i/status/${tweet.id}`,
+        username: user?.username || `user_${tweet.author_id}`,
+        content: tweet.text,
+        datePosted: tweet.created_at ? new Date(tweet.created_at) : undefined,
+        languageCode,
+        website: 'twitter',
+        metadata: {
+          extractedAt: new Date().toISOString(),
+          extractionMethod: 'x_api_v2',
+          tweetId: tweet.id,
+          authorId: tweet.author_id,
+          metrics: tweet.public_metrics ? {
+            likes: tweet.public_metrics.like_count,
+            retweets: tweet.public_metrics.retweet_count,
+            replies: tweet.public_metrics.reply_count,
+            quotes: tweet.public_metrics.quote_count
+          } : undefined,
+          userMetrics: user?.public_metrics ? {
+            followers: user.public_metrics.followers_count,
+            following: user.public_metrics.following_count,
+            tweets: user.public_metrics.tweet_count
+          } : undefined,
+          contextAnnotations: tweet.context_annotations
+        }
+      });
+    }
+
+    console.log(`[Twitter Extractor] Successfully extracted ${comments.length} tweets via X API`);
+    return comments;
+  }
+
+  private extractSearchQueryFromUrl(url: string): string {
+    try {
+      const urlObj = new URL(url);
+      
+      // Extract from Twitter search URLs
+      if (urlObj.pathname.includes('/search') && urlObj.searchParams.has('q')) {
+        const query = urlObj.searchParams.get('q') || '';
+        // Simplify complex queries for better API results
+        const simplified = query.split(' ').slice(0, 3).join(' OR ');
+        console.log(`[Twitter Extractor] Simplified search query from "${query}" to "${simplified}"`);
+        return simplified;
+      }
+      
+      // Extract hashtags from URLs
+      const hashtagMatch = url.match(/#([a-zA-Z0-9_]+)/);
+      if (hashtagMatch) {
+        return `#${hashtagMatch[1]}`;
+      }
+      
+      // Extract username from profile URLs
+      const usernameMatch = url.match(/twitter\.com\/([a-zA-Z0-9_]+)/);
+      if (usernameMatch && usernameMatch[1] !== 'search' && usernameMatch[1] !== 'i') {
+        return `from:${usernameMatch[1]}`;
+      }
+      
+      // Default to a simple generic search
+      return 'AI OR chatbot OR bot'; // Simple search for AI/bot content
+    } catch (error) {
+      console.warn('[Twitter Extractor] Failed to parse URL for search query:', error);
+      return 'AI OR bot';
+    }
   }
 
   private async extractTweetsFallback(url: string, sessionId: string): Promise<InsertComment[]> {
