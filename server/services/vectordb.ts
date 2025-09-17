@@ -52,11 +52,11 @@ export class VectorDbService {
       console.log('Question embedding generated successfully', questionEmbedding ? questionEmbedding.length : 'null');
 
       // Use vector search to find relevant comments
-      // gpt-4o-mini has good token handling, start with reasonable context size
+      // gpt-5-mini has good token handling, start with reasonable context size
       // Calculate context size and adjust matches to fit within token limit
       // Estimate ~4 tokens per character (approximate)
       const maxContextChars = 50000; // Reasonable starting limit for character count
-      const avgCharsPerComment = 250; // Realistic estimate based on actual data (238 avg)
+      const avgCharsPerComment = 250; // Realistic estimate based on actual data
       const maxComments = Math.floor(maxContextChars / avgCharsPerComment);
 
       console.log(`Searching for vector matches with limit ${maxComments}...`);
