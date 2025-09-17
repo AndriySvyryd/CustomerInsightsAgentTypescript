@@ -176,7 +176,8 @@ async function extractRedditComments(jsonData: string, url: string): Promise<Ins
     const posts = redditData.data.children;
     console.log(`[Reddit Extractor] Found ${posts.length} posts to process`);
     
-    for (const post of posts.slice(0, 30)) { // Limit to 30 posts per page
+    // Limit to fewer posts to accommodate comment extraction
+    for (const post of posts.slice(0, 10)) { // Reduced from 30 to 10 posts to manage API limits
       if (!post.data) continue;
       
       const postData = post.data;
@@ -189,7 +190,7 @@ async function extractRedditComments(jsonData: string, url: string): Promise<Ins
         comments.push({
           sessionId: '', // Will be set by caller
           sourceUrl: url,
-          anchorUrl: `https://reddit.com${postData.permalink}`,
+          anchorUrl: `https://www.reddit.com${postData.permalink}`,
           username: postData.author || 'unknown',
           content: `${postData.title}\n\n${postData.selftext}`.trim(),
           datePosted: postData.created_utc ? new Date(postData.created_utc * 1000) : undefined,
@@ -214,7 +215,7 @@ async function extractRedditComments(jsonData: string, url: string): Promise<Ins
         comments.push({
           sessionId: '', // Will be set by caller
           sourceUrl: url,
-          anchorUrl: `https://reddit.com${postData.permalink}`,
+          anchorUrl: `https://www.reddit.com${postData.permalink}`,
           username: postData.author || 'unknown',
           content: postData.title.trim(),
           datePosted: postData.created_utc ? new Date(postData.created_utc * 1000) : undefined,
@@ -230,6 +231,14 @@ async function extractRedditComments(jsonData: string, url: string): Promise<Ins
           }
         });
       }
+
+      // Extract individual comments from this post
+      try {
+        const postComments = await extractCommentsFromPost(postData);
+        comments.push(...postComments);
+      } catch (error) {
+        console.error(`[Reddit Extractor] Failed to extract comments from post ${postData.id}:`, error);
+      }
     }
     
     console.log(`[Reddit Extractor] Successfully extracted ${comments.length} Reddit posts/comments`);
@@ -238,6 +247,101 @@ async function extractRedditComments(jsonData: string, url: string): Promise<Ins
     console.error('[Reddit Extractor] Error parsing Reddit JSON:', error instanceof Error ? error.message : String(error));
   }
 
+  return comments;
+}
+
+// Extract individual comments from a Reddit post
+async function extractCommentsFromPost(postData: any): Promise<InsertComment[]> {
+  const comments: InsertComment[] = [];
+  
+  try {
+    // Import Reddit auth service
+    const { redditAuth } = await import('../services/reddit-auth');
+    
+    // Construct comments URL for this specific post
+    const commentsUrl = `https://oauth.reddit.com/r/${postData.subreddit}/comments/${postData.id}?limit=50&depth=2&sort=confidence`;
+    
+    console.log(`[Reddit Extractor] Fetching comments for post ${postData.id} from ${postData.subreddit}`);
+    
+    // Make authenticated request to get comments
+    const response = await redditAuth.makeAuthenticatedRequest(commentsUrl);
+    
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+    }
+    
+    const commentsData = await response.json();
+    
+    // Reddit comments API returns an array: [post_data, comments_data]
+    if (!Array.isArray(commentsData) || commentsData.length < 2) {
+      console.warn(`[Reddit Extractor] Unexpected comments response structure for post ${postData.id}`);
+      return comments;
+    }
+    
+    const commentsListing = commentsData[1]; // Second element contains comments
+    
+    if (!commentsListing?.data?.children) {
+      console.warn(`[Reddit Extractor] No comments found for post ${postData.id}`);
+      return comments;
+    }
+    
+    // Process comments recursively
+    const processComment = (commentItem: any) => {
+      if (!commentItem.data || commentItem.kind !== 't1') return; // Only process comment objects
+      
+      const comment = commentItem.data;
+      
+      // Skip deleted/removed comments and very short ones
+      if (!comment.body || comment.body === '[deleted]' || comment.body === '[removed]' || comment.body.trim().length <= 10) {
+        return;
+      }
+      
+      // Detect language
+      const languageCode = detectLanguageHeuristic(comment.body);
+      
+      // Create comment with proper anchor URL format
+      const anchorUrl = `https://www.reddit.com/r/${postData.subreddit}/comments/${postData.id}/comment/${comment.id}/`;
+      
+      comments.push({
+        sessionId: '', // Will be set by caller
+        sourceUrl: `https://www.reddit.com/r/${postData.subreddit}/comments/${postData.id}`,
+        anchorUrl,
+        username: comment.author || 'unknown',
+        content: comment.body.trim(),
+        datePosted: comment.created_utc ? new Date(comment.created_utc * 1000) : undefined,
+        languageCode,
+        website: 'reddit',
+        metadata: {
+          extractedAt: new Date().toISOString(),
+          postType: 'comment',
+          subreddit: postData.subreddit,
+          postId: postData.id,
+          commentId: comment.id,
+          score: comment.score || 0,
+          isStickied: comment.stickied || false,
+          gilded: comment.gilded || 0
+        }
+      });
+      
+      // Process replies recursively (limited depth)
+      if (comment.replies && comment.replies.data && comment.replies.data.children) {
+        for (const reply of comment.replies.data.children.slice(0, 10)) { // Limit replies
+          processComment(reply);
+        }
+      }
+    };
+    
+    // Process top-level comments (limit to 50)
+    for (const commentItem of commentsListing.data.children.slice(0, 50)) {
+      processComment(commentItem);
+    }
+    
+    console.log(`[Reddit Extractor] Extracted ${comments.length} comments from post ${postData.id}`);
+    
+  } catch (error) {
+    console.error(`[Reddit Extractor] Error fetching comments for post ${postData.id}:`, error);
+  }
+  
   return comments;
 }
 
