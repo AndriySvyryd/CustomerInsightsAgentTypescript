@@ -1,7 +1,10 @@
 import OpenAI from "openai";
 
-const openai = new OpenAI({ 
-  apiKey: process.env.OPENAI_API_KEY || process.env.OPENAI_API_KEY_ENV_VAR || "default_key" 
+const openai = new OpenAI({
+  apiKey:
+    process.env.OPENAI_API_KEY ||
+    process.env.OPENAI_API_KEY_ENV_VAR ||
+    "default_key",
 });
 
 export class OpenAIService {
@@ -14,23 +17,25 @@ export class OpenAIService {
 
       return response.data[0].embedding;
     } catch (error: any) {
-      console.error('Error creating embedding:', error);
-      
+      console.error("Error creating embedding:", error);
+
       // Handle quota exceeded gracefully
-      if (error?.status === 429 || error?.message?.includes('quota')) {
-        console.warn('OpenAI quota exceeded for embeddings, returning null embedding');
+      if (error?.status === 429 || error?.message?.includes("quota")) {
+        console.warn(
+          "OpenAI quota exceeded for embeddings, returning null embedding",
+        );
         // Return a zero vector as fallback (1536 dimensions for text-embedding-3-small)
         return new Array(1536).fill(0);
       }
-      
-      throw new Error('Failed to create embedding');
+
+      throw new Error("Failed to create embedding");
     }
   }
 
   async generateAnswer(question: string, context: string[]): Promise<string> {
     try {
-      const contextText = context.join('\n\n---\n\n');
-      
+      const contextText = context.join("\n\n---\n\n");
+
       const response = await openai.chat.completions.create({
         model: "gpt-5-mini", // changed from gpt-5 to gpt-5-mini as requested by user
         messages: [
@@ -54,26 +59,29 @@ General Guidelines:
 - Emphasize accuracy in all responses. 
 - Communicate in a formal manner.
 - Provide links to specific relevant comments in threads or under videos when possible.
-- Ask engaging follow up questions regarding what the user may want to use the information for, to better support the customers`
+- Ask engaging follow up questions regarding what the user may want to use the information for, to better support the customers`,
           },
           {
             role: "user",
-            content: `Question: ${question}\n\nCustomer feedback context:\n${contextText}`
-          }
+            content: `Question: ${question}\n\nCustomer feedback context:\n${contextText}`,
+          },
         ],
         max_tokens: 1000,
         temperature: 0.3,
       });
 
-      return response.choices[0].message.content || "I couldn't generate an answer for this question.";
+      return (
+        response.choices[0].message.content ||
+        "I couldn't generate an answer for this question."
+      );
     } catch (error: any) {
-      console.error('Error generating answer:', error);
-      
-      // Handle quota exceeded gracefully  
-      if (error?.status === 429 || error?.message?.includes('quota')) {
+      console.error("Error generating answer:", error);
+
+      // Handle quota exceeded gracefully
+      if (error?.status === 429 || error?.message?.includes("quota")) {
         return "I'm unable to analyze the data right now due to API limitations. The system has collected customer feedback, but I need API access to provide detailed insights. Please try again later or contact support to resolve API quota issues.";
       }
-      
+
       return "I encountered an error while analyzing the customer feedback. Please try asking your question again.";
     }
   }
@@ -81,30 +89,37 @@ General Guidelines:
   async extractKeywords(text: string): Promise<string[]> {
     try {
       const response = await openai.chat.completions.create({
-        model: "gpt-5-mini", // changed from gpt-5 to gpt-5-mini as requested by user
+        model: "gpt-4o-mini", // changed from gpt-5 to gpt-4o-mini as requested by user
         messages: [
           {
             role: "system",
-            content: "Extract 5-10 relevant keywords and phrases from the given text for search purposes. Return as a JSON array of strings."
+            content:
+              "Extract 5-10 relevant keywords and phrases from the given text for search purposes. Return as a JSON array of strings.",
           },
           {
             role: "user",
-            content: text
-          }
+            content: text,
+          },
         ],
         response_format: { type: "json_object" },
       });
 
-      const result = JSON.parse(response.choices[0].message.content || '{"keywords": []}');
+      const result = JSON.parse(
+        response.choices[0].message.content || '{"keywords": []}',
+      );
       return result.keywords || [];
     } catch (error: any) {
-      console.error('Error extracting keywords:', error);
-      
+      console.error("Error extracting keywords:", error);
+
       // Re-throw quota and rate limit errors so fallback logic can handle them
-      if (error?.status === 429 || error?.message?.includes('quota') || error?.message?.includes('rate limit')) {
+      if (
+        error?.status === 429 ||
+        error?.message?.includes("quota") ||
+        error?.message?.includes("rate limit")
+      ) {
         throw error;
       }
-      
+
       // For other errors, return empty array
       return [];
     }
@@ -113,43 +128,63 @@ General Guidelines:
   async detectLanguage(text: string): Promise<string> {
     // Heuristic-based language detection (no LLM costs)
     const sample = text.slice(0, 300).toLowerCase();
-    
+
     // Check for non-Latin scripts first
-    if (/[\u4e00-\u9fff]/.test(sample)) return 'zh'; // Chinese
-    if (/[\u3040-\u309f\u30a0-\u30ff]/.test(sample)) return 'ja'; // Japanese
-    if (/[\u0400-\u04ff]/.test(sample)) return 'ru'; // Cyrillic (Russian)
-    if (/[\u0590-\u05ff]/.test(sample)) return 'he'; // Hebrew
-    if (/[\u0600-\u06ff]/.test(sample)) return 'ar'; // Arabic
-    if (/[\u0900-\u097f]/.test(sample)) return 'hi'; // Hindi
-    
+    if (/[\u4e00-\u9fff]/.test(sample)) return "zh"; // Chinese
+    if (/[\u3040-\u309f\u30a0-\u30ff]/.test(sample)) return "ja"; // Japanese
+    if (/[\u0400-\u04ff]/.test(sample)) return "ru"; // Cyrillic (Russian)
+    if (/[\u0590-\u05ff]/.test(sample)) return "he"; // Hebrew
+    if (/[\u0600-\u06ff]/.test(sample)) return "ar"; // Arabic
+    if (/[\u0900-\u097f]/.test(sample)) return "hi"; // Hindi
+
     // Check for common Spanish patterns
-    if (/\b(el|la|es|en|con|de|que|para|una?|los|las|del|por|pero|más|como|muy|está|tiene|años|día|porque|él|también)\b/.test(sample)) {
-      return 'es';
+    if (
+      /\b(el|la|es|en|con|de|que|para|una?|los|las|del|por|pero|más|como|muy|está|tiene|años|día|porque|él|también)\b/.test(
+        sample,
+      )
+    ) {
+      return "es";
     }
-    
-    // Check for common French patterns  
-    if (/\b(le|la|les|de|des|du|que|et|est|dans|pour|avec|sur|être|avoir|ce|cette|mais|plus|tout|comme|très|nous|vous|ils|elles|où|être)\b/.test(sample)) {
-      return 'fr';
+
+    // Check for common French patterns
+    if (
+      /\b(le|la|les|de|des|du|que|et|est|dans|pour|avec|sur|être|avoir|ce|cette|mais|plus|tout|comme|très|nous|vous|ils|elles|où|être)\b/.test(
+        sample,
+      )
+    ) {
+      return "fr";
     }
-    
+
     // Check for common German patterns
-    if (/\b(der|die|das|und|ist|in|zu|den|von|für|mit|auf|ein|eine|dass|sich|nicht|wird|auch|nach|über|nur|werden|kann)\b/.test(sample)) {
-      return 'de';
+    if (
+      /\b(der|die|das|und|ist|in|zu|den|von|für|mit|auf|ein|eine|dass|sich|nicht|wird|auch|nach|über|nur|werden|kann)\b/.test(
+        sample,
+      )
+    ) {
+      return "de";
     }
-    
+
     // Check for common Portuguese patterns
-    if (/\b(o|a|os|as|de|que|e|em|para|com|uma?|não|do|da|dos|das|por|mais|como|muito|ser|ter|este|esta|anos|dia|ele|ela)\b/.test(sample)) {
-      return 'pt';
+    if (
+      /\b(o|a|os|as|de|que|e|em|para|com|uma?|não|do|da|dos|das|por|mais|como|muito|ser|ter|este|esta|anos|dia|ele|ela)\b/.test(
+        sample,
+      )
+    ) {
+      return "pt";
     }
-    
+
     // Check for common Italian patterns
-    if (/\b(il|la|le|di|che|e|in|per|con|un|una|del|della|delle|dei|più|come|molto|essere|avere|questo|questa|anni|giorno|lui|lei)\b/.test(sample)) {
-      return 'it';
+    if (
+      /\b(il|la|le|di|che|e|in|per|con|un|una|del|della|delle|dei|più|come|molto|essere|avere|questo|questa|anni|giorno|lui|lei)\b/.test(
+        sample,
+      )
+    ) {
+      return "it";
     }
-    
+
     // Default to English for Latin script content
-    return 'en';
-    
+    return "en";
+
     /* Commented out LLM-based detection for maximum cost reduction
     try {
       const response = await openai.chat.completions.create({
