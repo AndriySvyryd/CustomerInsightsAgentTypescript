@@ -56,26 +56,15 @@ export class VectorDbService {
 
       // Use vector search to find relevant comments
       // Calculate accurate context size using actual system prompt + comments length
-      const systemPromptLength = CUSTOMER_INSIGHTS_SYSTEM_PROMPT.length;
       const avgCharsPerToken = 3.5; // Average characters per token for English text
-      const maxTokens = 50000; // gpt-5-mini context limit, leaving room for response
-      
-      // Get all comments to calculate actual lengths
-      const allComments = await storage.getCommentsBySession(sessionId);
-      
-      // Calculate how many comments we can fit based on actual lengths
-      let currentLength = systemPromptLength;
-      let maxComments = 0;
-      
-      for (const comment of allComments) {
-        const commentContextLength = `Source: ${comment.sourceUrl}\nUser: ${comment.username || "Anonymous"}\nContent: ${comment.content.slice(0, 2000)}`.length;
-        const estimatedTokens = (currentLength + commentContextLength + 50) / avgCharsPerToken; // +50 for separators
-        
-        if (estimatedTokens > maxTokens) break;
-        
-        currentLength += commentContextLength + 50;
-        maxComments++;
-      }
+      const maxTokens = 200000; // gpt-5-mini context limit, leaving room for response
+      const avgCharsPerComment = 250;
+
+      // Estimate how many comments we can fit based on actual lengths
+      let currentLength = CUSTOMER_INSIGHTS_SYSTEM_PROMPT.length;
+      let maxComments = Math.floor(
+        (maxTokens * avgCharsPerToken - currentLength) / avgCharsPerComment,
+      );
 
       console.log(`Searching for vector matches with limit ${maxComments}...`);
       const vectorMatches = await storage.searchCommentsByVector(
@@ -103,7 +92,7 @@ export class VectorDbService {
         // Prepare context from sample comments
         const context = sampleComments.map(
           (comment) =>
-            `Source: ${comment.sourceUrl}\nUser: ${comment.username || "Anonymous"}\nContent: ${comment.content.slice(0, 2000)}`, // Limit content length to avoid token overflow
+            `Source: ${comment.anchorUrl}\nContent: ${comment.content.slice(0, 10000)}`, // Limit content length to avoid token overflow
         );
 
         const result = await openaiService.generateAnswer(question, context);
@@ -121,6 +110,20 @@ export class VectorDbService {
         }));
 
         return { answer, sources };
+      }
+
+      maxComments = 0;
+      for (const comment of vectorMatches) {
+        const commentContextLength =
+          `Source: ${comment.anchorUrl}\nContent: ${comment.content.slice(0, 10000)}`
+            .length;
+        const estimatedTokens =
+          (currentLength + commentContextLength) / avgCharsPerToken;
+
+        if (estimatedTokens > maxTokens) break;
+
+        currentLength += commentContextLength + 50;
+        maxComments++;
       }
 
       console.log(
@@ -144,7 +147,7 @@ export class VectorDbService {
         // Prepare context from current selection
         const context = currentSelectedComments.map(
           (comment) =>
-            `Source: ${comment.sourceUrl}\nUser: ${comment.username || "Anonymous"}\nContent: ${comment.content.slice(0, 2000)}`, // Limit content length to avoid token overflow
+            `Source: ${comment.anchorUrl}\nContent: ${comment.content.slice(0, 10000)}`, // Limit content length to avoid token overflow
         );
 
         console.log(

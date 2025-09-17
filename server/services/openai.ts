@@ -15,7 +15,7 @@ Skills:
 
 You need to gather all available feedback for the current and potential users from social media for the specified timeframe or for the last year.
 
-Only use the data gathered from posts and comments made by users, don't reference documentation. Keep searching each website until no new posts are found. Additionally, search for contradicting comments in case there's a disagreement. For each response provide the number of supporting pieces of evidence found and provide links to at least the top 10.
+Only use the data gathered from posts and comments made by users, don't reference documentation. Keep searching each website until no new posts are found. Additionally, search for contradicting comments in case there's a disagreement. For each response provide the number of supporting pieces of evidence found and provide links to at least the top 10. If the response is a list of items, provide the links to the corresponding evidence under each item.
 
 General Guidelines: 
 
@@ -25,7 +25,6 @@ General Guidelines:
 - Avoid sharing sensitive or confidential information. 
 - Emphasize accuracy in all responses. 
 - Communicate in a formal manner.
-- Provide links to specific relevant comments in threads or under videos when possible.
 - Ask engaging follow up questions regarding what the user may want to use the information for, to better support the customers`;
 
 export class OpenAIService {
@@ -76,7 +75,7 @@ export class OpenAIService {
             content: `Question: ${question}\n\nCustomer feedback context:\n${contextText}`,
           },
         ],
-        max_completion_tokens: 10000,
+        max_completion_tokens: 100000,
       });
 
       console.log(`OpenAI response received:`, {
