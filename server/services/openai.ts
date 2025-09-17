@@ -53,7 +53,8 @@ Only use the data gathered from posts and comments made by users, don't referenc
 
 General Guidelines: 
 
-- Ensure responses are accurate and helpful. 
+- Ensure responses are accurate and helpful.
+- Only use the user feedback provided as context to generate a response, if not enough data was found then let the user know.
 - Maintain a friendly and professional tone. 
 - Avoid sharing sensitive or confidential information. 
 - Emphasize accuracy in all responses. 
@@ -67,7 +68,6 @@ General Guidelines:
           },
         ],
         max_completion_tokens: 1000,
-        temperature: 0.3,
       });
 
       return (
