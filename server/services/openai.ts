@@ -45,7 +45,6 @@ export class OpenAIService {
 
       const response = await openai.chat.completions.create({
         model: "gpt-5-mini", // Using gpt-5-mini as requested
-        modalities: ["text"],
         messages: [
           {
             role: "system",
