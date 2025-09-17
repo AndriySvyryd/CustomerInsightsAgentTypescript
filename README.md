@@ -33,6 +33,13 @@ DATABASE_URL=postgresql://user:password@host:port/database
 OPENAI_API_KEY=your_openai_api_key
 ```
 
+**How to get OpenAI API key:**
+1. Go to https://platform.openai.com/
+2. Sign up or log in to your account
+3. Navigate to "API keys" in the left sidebar
+4. Click "Create new secret key"
+5. Copy the generated key and add it to your environment variables
+
 ### Reddit OAuth (Required)
 ```
 REDDIT_CLIENT_ID=your_reddit_app_client_id
@@ -46,15 +53,41 @@ REDDIT_PASSWORD=your_reddit_password
 X_BEARER_TOKEN=your_twitter_bearer_token
 ```
 
+**How to get Twitter/X API Bearer Token:**
+1. Go to https://developer.twitter.com/
+2. Sign up for a developer account (requires approval)
+3. Create a new app in the developer portal
+4. Navigate to "Keys and tokens" tab
+5. Generate a Bearer Token under "Authentication Tokens"
+6. Copy the Bearer Token and add it to your environment variables
+
 ### YouTube Data API
 ```
 YOUTUBE_API_KEY=your_youtube_api_key
 ```
 
+**How to get YouTube Data API key:**
+1. Go to https://console.cloud.google.com/
+2. Create a new project or select an existing one
+3. Enable the YouTube Data API v3 in the API Library
+4. Navigate to "Credentials" in the left sidebar
+5. Click "Create Credentials" > "API key"
+6. Copy the generated API key and add it to your environment variables
+7. (Optional) Restrict the API key to YouTube Data API for security
+
 ### Stack Exchange API
 ```
 STACKEXCHANGE_API_KEY=your_stackexchange_api_key
 ```
+
+**How to get Stack Exchange API key:**
+1. Go to https://stackapps.com/
+2. Log in with your Stack Overflow account
+3. Click "Register your application" 
+4. Fill out the application form with your app details
+5. Once approved, you'll receive an API key
+6. Copy the API key and add it to your environment variables
+7. Note: Higher quotas are available with a registered key vs anonymous access
 
 ### Session Management
 ```
