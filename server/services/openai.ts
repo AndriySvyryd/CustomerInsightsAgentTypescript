@@ -113,7 +113,7 @@ General Guidelines:
   async detectLanguage(text: string): Promise<string> {
     try {
       const response = await openai.chat.completions.create({
-        model: "gpt-5-mini", // changed from gpt-5 to gpt-5-mini as requested by user
+        model: "gpt-4o-mini", // Much cheaper than gpt-5-mini for simple language detection tasks
         messages: [
           {
             role: "system",
