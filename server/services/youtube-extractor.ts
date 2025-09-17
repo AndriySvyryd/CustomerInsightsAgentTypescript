@@ -138,8 +138,11 @@ export class YoutubeExtractor {
         finalComments = await this.extractFromVideoPage(page);
       }
 
-      // Convert to InsertComment format with optimized language detection
-      const comments = await this.convertToComments(finalComments, url, sessionId);
+      // Extract keywords once for the entire session to improve efficiency
+      const keywords = this.extractKeywordsFromUrl(url);
+      
+      // Convert to InsertComment format with centralized keyword filtering
+      const comments = await this.convertToComments(finalComments, url, sessionId, keywords);
 
       console.log(`Successfully extracted ${comments.length} YouTube comments from ${url}`);
       return comments;
@@ -655,9 +658,17 @@ export class YoutubeExtractor {
   private async convertToComments(
     youtubeComments: ExtractedYouTubeComment[], 
     sourceUrl: string, 
-    sessionId: string
+    sessionId: string,
+    keywords?: string[] // Pre-computed keywords to avoid re-parsing URL
   ): Promise<InsertComment[]> {
+    console.log(`[YouTube Extractor] Converting ${youtubeComments.length} YouTube comments to InsertComment format`);
+    
+    // Extract keywords once if not provided
+    const searchKeywords = keywords || this.extractKeywordsFromUrl(sourceUrl);
+    console.log(`[YouTube Extractor] Using keywords for filtering: [${searchKeywords.join(', ')}]`);
+    
     const comments: InsertComment[] = [];
+    let filteredOutCount = 0;
     
     // Batch language detection to optimize costs
     const contents = youtubeComments.map(comment => comment.content);
@@ -666,6 +677,13 @@ export class YoutubeExtractor {
     for (let i = 0; i < youtubeComments.length; i++) {
       const ytComment = youtubeComments[i];
       const languageCode = languageCodes[i] || 'en';
+
+      // Apply keyword filtering centrally for both browser and API paths
+      if (!this.containsRelevantKeywords(ytComment.content, sourceUrl, searchKeywords)) {
+        filteredOutCount++;
+        console.log(`[YouTube Extractor] Filtered out comment (no relevant keywords): ${ytComment.content.slice(0, 50)}...`);
+        continue;
+      }
 
       comments.push({
         sessionId,
@@ -682,11 +700,14 @@ export class YoutubeExtractor {
           isReply: ytComment.isReply,
           likeCount: ytComment.likeCount,
           commentId: ytComment.commentId,
-          circuitBreakerState: this.circuitBreaker.getState()
+          circuitBreakerState: this.circuitBreaker.getState(),
+          keywordFiltered: true,
+          filterKeywords: searchKeywords
         }
       });
     }
 
+    console.log(`[YouTube Extractor] Filtering results: ${comments.length} comments kept, ${filteredOutCount} filtered out`);
     return comments;
   }
 
@@ -758,6 +779,76 @@ export class YoutubeExtractor {
     
     // Default to English for YouTube content
     return 'en';
+  }
+
+  private containsRelevantKeywords(commentText: string, sourceUrl: string, keywords?: string[]): boolean {
+    // Use provided keywords or extract from URL (for backward compatibility)
+    const searchKeywords = keywords || this.extractKeywordsFromUrl(sourceUrl);
+    if (searchKeywords.length === 0) {
+      // If no keywords can be extracted, include all comments as fallback
+      return true;
+    }
+
+    const lowerText = commentText.toLowerCase();
+    
+    // Check if comment contains any of the search keywords
+    // Use partial matches for better coverage (e.g., "framework" matches "Entity Framework")
+    for (const keyword of searchKeywords) {
+      const lowerKeyword = keyword.toLowerCase();
+      if (lowerText.includes(lowerKeyword)) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  private extractKeywordsFromUrl(url: string): string[] {
+    try {
+      console.log(`[YouTube Extractor] Extracting keywords from URL: ${url}`);
+      
+      // Extract search query from YouTube URL
+      const urlObj = new URL(url);
+      let searchQuery = '';
+      
+      if (url.includes('/results?search_query=')) {
+        searchQuery = urlObj.searchParams.get('search_query') || '';
+      } else if (url.includes('/watch?v=')) {
+        // For direct video URLs, check if there's a search query in the referrer
+        // or if the URL contains search-related parameters
+        const qParam = urlObj.searchParams.get('q');
+        if (qParam) {
+          searchQuery = qParam;
+        } else {
+          console.log('[YouTube Extractor] Direct video URL detected, will include all comments');
+          return []; // Will fall back to including all comments
+        }
+      }
+
+      if (!searchQuery) {
+        console.log('[YouTube Extractor] No search query found in URL');
+        return [];
+      }
+
+      console.log(`[YouTube Extractor] Raw search query: ${searchQuery}`);
+
+      // Properly decode the search query first
+      const decodedQuery = decodeURIComponent(searchQuery);
+      console.log(`[YouTube Extractor] Decoded search query: ${decodedQuery}`);
+
+      // Parse and clean the search terms - split on various delimiters
+      const keywords = decodedQuery
+        .split(/[\s+%20\+,;|&]/) // Split on spaces, encoded spaces, plus signs, commas, semicolons, pipes, ampersands
+        .map(keyword => keyword.trim())
+        .filter(keyword => keyword.length > 2) // Filter out very short words
+        .filter(keyword => !['and', 'or', 'the', 'in', 'on', 'at', 'to', 'for', 'of', 'with', 'by', 'is', 'are', 'was', 'were', 'how', 'what', 'when', 'where', 'why', 'who'].includes(keyword.toLowerCase()));
+
+      console.log(`[YouTube Extractor] Extracted keywords: [${keywords.join(', ')}]`);
+      return keywords;
+    } catch (error) {
+      console.warn('[YouTube Extractor] Failed to extract keywords from URL:', error);
+      return [];
+    }
   }
 
   private async detectLanguagesBatch(contents: string[]): Promise<string[]> {
@@ -925,7 +1016,11 @@ export class YoutubeExtractor {
       throw new Error('YouTube API key not configured');
     }
 
-    const comments: InsertComment[] = [];
+    // Extract keywords once for the entire API extraction session
+    const keywords = this.extractKeywordsFromUrl(sourceUrl);
+    console.log(`[YouTube Extractor] API extraction using keywords: [${keywords.join(', ')}]`);
+
+    const extractedComments: ExtractedYouTubeComment[] = [];
     let nextPageToken: string | null = null;
     let totalFetched = 0;
     const maxComments = 100; // Limit to avoid excessive API usage
@@ -956,27 +1051,21 @@ export class YoutubeExtractor {
         for (const item of data.items) {
           const snippet = item.snippet.topLevelComment.snippet;
           
-          // Skip OpenAI language detection entirely and use heuristic method due to quota limits
-          const languageCode = this.detectLanguageHeuristic(snippet.textDisplay) || 'en';
-          console.log(`[YouTube Extractor] Using heuristic language detection: ${languageCode} for comment: ${snippet.textDisplay.slice(0, 50)}...`);
-
-          comments.push({
-            sessionId,
-            sourceUrl,
-            anchorUrl: `https://www.youtube.com/watch?v=${videoId}&lc=${item.snippet.topLevelComment.id}`,
+          // Use textOriginal for better quality text content (fixes HTML entities and formatting)
+          const commentContent = snippet.textOriginal || snippet.textDisplay;
+          
+          // Convert to ExtractedYouTubeComment format to use centralized filtering
+          const youtubeComment: ExtractedYouTubeComment = {
             username: snippet.authorDisplayName || 'anonymous',
-            content: snippet.textDisplay,
-            datePosted: new Date(snippet.publishedAt),
-            languageCode,
-            website: 'youtube',
-            metadata: {
-              extractedAt: new Date().toISOString(),
-              extractionMethod: 'youtube_api',
-              likeCount: snippet.likeCount || 0,
-              commentId: item.snippet.topLevelComment.id,
-              authorChannelId: snippet.authorChannelId?.value
-            }
-          });
+            content: commentContent,
+            timestamp: snippet.publishedAt,
+            commentId: item.snippet.topLevelComment.id,
+            isReply: false,
+            likeCount: snippet.likeCount || 0,
+            channelHandle: snippet.authorChannelId?.value
+          };
+          
+          extractedComments.push(youtubeComment);
 
           totalFetched++;
           if (totalFetched >= maxComments) {
@@ -993,8 +1082,22 @@ export class YoutubeExtractor {
 
       } while (nextPageToken && totalFetched < maxComments);
 
-      console.log(`Successfully extracted ${comments.length} YouTube comments via API for video ${videoId}`);
-      return comments;
+      console.log(`[YouTube Extractor] Retrieved ${extractedComments.length} raw comments from API, applying centralized filtering...`);
+      
+      // Apply centralized filtering and language detection via convertToComments
+      const filteredComments = await this.convertToComments(extractedComments, sourceUrl, sessionId, keywords);
+      
+      // Update metadata to indicate API extraction
+      const finalComments = filteredComments.map(comment => ({
+        ...comment,
+        metadata: {
+          ...((comment.metadata && typeof comment.metadata === 'object') ? comment.metadata : {}),
+          extractionMethod: 'youtube_api'
+        }
+      }));
+
+      console.log(`Successfully extracted ${finalComments.length} YouTube comments via API for video ${videoId}`);
+      return finalComments;
 
     } catch (error) {
       console.error('Error fetching YouTube comments via API:', error);
