@@ -4,7 +4,7 @@ hidden = [".config", ".git", "generated-icon.png", "node_modules", "dist"]
 
 [nix]
 channel = "stable-24_05"
-packages = ["glib", "nss", "nspr", "at-spi2-atk", "cups", "libxkbcommon", "gtk3", "pango", "cairo", "alsa-lib", "atk", "gdk-pixbuf"]
+packages = ["glib", "nss", "nspr", "at-spi2-atk", "cups", "libxkbcommon", "gtk3", "pango", "cairo", "alsa-lib", "atk", "gdk-pixbuf", "chromium"]
 
 [deployment]
 deploymentTarget = "autoscale"
