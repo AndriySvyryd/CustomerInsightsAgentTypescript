@@ -218,14 +218,24 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       await retryManager.resetAllCooldowns(req.params.id);
       
+      // Also reset the Stack Overflow circuit breaker
+      try {
+        crawlerService.resetStackOverflowCircuitBreaker();
+        console.log(`[Routes] Successfully reset StackOverflow circuit breaker for session ${req.params.id}`);
+      } catch (circuitBreakerError) {
+        console.error(`[Routes] Error resetting StackOverflow circuit breaker for session ${req.params.id}:`, circuitBreakerError);
+        // Don't fail the entire operation if just the circuit breaker reset fails
+      }
+      
       // Broadcast the reset to connected clients
       broadcastUpdate(req.params.id, {
         type: 'retry_status',
-        data: { message: 'All cooldowns reset', cooldowns: [] }
+        data: { message: 'All cooldowns and circuit breakers reset', cooldowns: [] }
       });
       
-      res.json({ success: true, message: 'All cooldowns reset' });
+      res.json({ success: true, message: 'All cooldowns and circuit breakers reset' });
     } catch (error) {
+      console.error(`[Routes] Error resetting cooldowns for session ${req.params.id}:`, error);
       res.status(500).json({ error: 'Failed to reset cooldowns' });
     }
   });

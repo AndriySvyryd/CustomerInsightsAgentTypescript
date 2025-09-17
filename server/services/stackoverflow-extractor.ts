@@ -95,6 +95,11 @@ class CircuitBreaker {
     this.failureCount = 0;
     this.state = 'closed';
   }
+
+  public resetCircuitBreaker(): void {
+    console.log('[CircuitBreaker] Manually resetting circuit breaker state');
+    this.reset();
+  }
 }
 
 export class StackOverflowExtractor {
@@ -295,6 +300,11 @@ export class StackOverflowExtractor {
 
   private sleep(ms: number): Promise<void> {
     return new Promise(resolve => setTimeout(resolve, ms));
+  }
+
+  public resetCircuitBreaker(): void {
+    console.log('[StackOverflow Extractor] Resetting circuit breaker');
+    this.circuitBreaker.resetCircuitBreaker();
   }
 
   private detectLanguageHeuristic(content: string): string {

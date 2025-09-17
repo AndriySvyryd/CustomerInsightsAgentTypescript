@@ -4,7 +4,21 @@ hidden = [".config", ".git", "generated-icon.png", "node_modules", "dist"]
 
 [nix]
 channel = "stable-24_05"
-packages = ["glib", "nss", "nspr", "at-spi2-atk", "cups", "libxkbcommon", "gtk3", "pango", "cairo", "alsa-lib", "atk", "gdk-pixbuf", "chromium"]
+packages = [
+  "glib",
+  "nss",
+  "nspr",
+  "at-spi2-atk",
+  "cups",
+  "libxkbcommon",
+  "gtk3",
+  "pango",
+  "cairo",
+  "alsa-lib",
+  "atk",
+  "gdk-pixbuf",
+  "chromium",
+]
 
 [deployment]
 deploymentTarget = "autoscale"
@@ -15,35 +29,15 @@ run = ["npm", "run", "start"]
 localPort = 5000
 externalPort = 80
 
-[[ports]]
-localPort = 36551
-externalPort = 5000
-
-[[ports]]
-localPort = 37317
-externalPort = 3001
-
-[[ports]]
-localPort = 39703
-externalPort = 4200
-
-[[ports]]
-localPort = 40605
-externalPort = 3002
-
-[[ports]]
-localPort = 40771
-externalPort = 3000
-
-[[ports]]
-localPort = 42533
-externalPort = 3003
-
 [env]
 PORT = "5000"
 
 [agent]
-integrations = ["javascript_websocket:1.0.0", "javascript_database:1.0.0", "javascript_openai:1.0.0"]
+integrations = [
+  "javascript_websocket:1.0.0",
+  "javascript_database:1.0.0",
+  "javascript_openai:1.0.0",
+]
 
 [workflows]
 runButton = "Project"

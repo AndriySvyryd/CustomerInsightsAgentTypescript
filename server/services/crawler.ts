@@ -1191,6 +1191,20 @@ export class CrawlerService {
     
     return keywords;
   }
+
+  /**
+   * Reset the Stack Overflow circuit breaker
+   * Used when manually resetting cooldowns to ensure the circuit breaker state is also reset
+   */
+  public resetStackOverflowCircuitBreaker(): void {
+    try {
+      console.log('[CrawlerService] Resetting StackOverflow circuit breaker');
+      this.stackoverflowExtractor.resetCircuitBreaker();
+    } catch (error) {
+      console.error('[CrawlerService] Error resetting StackOverflow circuit breaker:', error);
+      throw error;
+    }
+  }
 }
 
 export const crawlerService = new CrawlerService();
