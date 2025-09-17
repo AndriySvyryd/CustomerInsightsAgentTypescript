@@ -44,12 +44,15 @@ export class VectorDbService {
     question: string,
   ): Promise<{ answer: string; sources: any[] }> {
     try {
-      console.log(`Using vector search for question: "${question}"`);  
+      console.log(`Using vector search for question: "${question}"`);
 
       // Generate embedding for the question
-      console.log('Generating embedding for question...');
+      console.log("Generating embedding for question...");
       const questionEmbedding = await openaiService.createEmbedding(question);
-      console.log('Question embedding generated successfully', questionEmbedding ? questionEmbedding.length : 'null');
+      console.log(
+        "Question embedding generated successfully",
+        questionEmbedding ? questionEmbedding.length : "null",
+      );
 
       // Use vector search to find relevant comments
       // gpt-5-mini has good token handling, start with reasonable context size
@@ -85,7 +88,7 @@ export class VectorDbService {
         // Prepare context from sample comments
         const context = sampleComments.map(
           (comment) =>
-            `Source: ${comment.sourceUrl}\nUser: ${comment.username || "Anonymous"}\nContent: ${comment.content}`,
+            `Source: ${comment.sourceUrl}\nUser: ${comment.username || "Anonymous"}\nContent: ${comment.content.slice(0, 2000)}`, // Limit content length to avoid token overflow
         );
 
         const result = await openaiService.generateAnswer(question, context);
@@ -122,36 +125,51 @@ export class VectorDbService {
 
       while (attempts < maxAttempts) {
         attempts++;
-        
+
         // Prepare context from current selection
         const context = currentSelectedComments.map(
           (comment) =>
             `Source: ${comment.sourceUrl}\nUser: ${comment.username || "Anonymous"}\nContent: ${comment.content}`,
         );
 
-        console.log(`Attempt ${attempts}: Generating answer with ${context.length} context items...`);
-        console.log(`Context size: ${context.join('\n\n---\n\n').length} characters`);
-        
+        console.log(
+          `Attempt ${attempts}: Generating answer with ${context.length} context items...`,
+        );
+        console.log(
+          `Context size: ${context.join("\n\n---\n\n").length} characters`,
+        );
+
         result = await openaiService.generateAnswer(question, context);
-        
-        console.log('Answer generated:', result.answer ? 'non-empty' : 'empty');
-        console.log('Answer length:', result.answer?.length || 0);
-        console.log('Finish reason:', result.finishReason);
-        console.log('Answer preview:', result.answer?.substring(0, 100) || 'no content');
+
+        console.log("Answer generated:", result.answer ? "non-empty" : "empty");
+        console.log("Answer length:", result.answer?.length || 0);
+        console.log("Finish reason:", result.finishReason);
+        console.log(
+          "Answer preview:",
+          result.answer?.substring(0, 100) || "no content",
+        );
 
         // If the context was too long, retry with fewer comments
-        if (result.finishReason === 'length' && attempts < maxAttempts) {
+        if (result.finishReason === "length" && attempts < maxAttempts) {
           const reductionFactor = 0.5; // Reduce by half each time
-          const newSize = Math.floor(currentSelectedComments.length * reductionFactor);
-          console.log(`Context too large, reducing from ${currentSelectedComments.length} to ${newSize} comments for retry`);
-          currentSelectedComments = currentSelectedComments.slice(0, Math.max(10, newSize)); // Keep at least 10 comments
+          const newSize = Math.floor(
+            currentSelectedComments.length * reductionFactor,
+          );
+          console.log(
+            `Context too large, reducing from ${currentSelectedComments.length} to ${newSize} comments for retry`,
+          );
+          currentSelectedComments = currentSelectedComments.slice(
+            0,
+            Math.max(10, newSize),
+          ); // Keep at least 10 comments
         } else {
           break; // Success or no more retries
         }
       }
 
-      const answer = result?.answer || "I couldn't generate an answer for this question.";
-      
+      const answer =
+        result?.answer || "I couldn't generate an answer for this question.";
+
       // Use the final comment selection for sources
       selectedComments = currentSelectedComments;
 
