@@ -47,9 +47,14 @@ export class VectorDbService {
       const questionEmbedding = await openaiService.createEmbedding(question);
       
       // Use vector search to find relevant comments
-      // gpt-5-mini has 272K input tokens, so we can use many more matches
-      // Estimate ~50 tokens per comment, so we can safely use 200+ comments
-      const vectorMatches = await storage.searchCommentsByVector(sessionId, questionEmbedding, 200);
+      // gpt-5-mini has 272K input tokens
+      // Calculate context size and adjust matches to fit within token limit
+      // Estimate ~50 tokens per comment context block
+      const maxContextTokens = 100000; // Conservative estimate to leave room for system prompt
+      const avgTokensPerComment = 50;
+      const maxComments = Math.floor(maxContextTokens / avgTokensPerComment);
+      
+      const vectorMatches = await storage.searchCommentsByVector(sessionId, questionEmbedding, maxComments);
       
       if (vectorMatches.length === 0) {
         // Fallback to all comments if no vector matches found
@@ -85,13 +90,6 @@ export class VectorDbService {
       }
       
       console.log(`Found ${vectorMatches.length} vector matches for question`);
-      
-      // Calculate context size and adjust matches to fit within token limit
-      // Estimate ~50 tokens per comment context block, target ~10K tokens for safety
-      let contextSize = 0;
-      const maxContextTokens = 10000; // Conservative estimate to leave room for system prompt
-      const avgTokensPerComment = 50;
-      const maxComments = Math.floor(maxContextTokens / avgTokensPerComment);
       
       const selectedComments = vectorMatches.slice(0, Math.min(maxComments, vectorMatches.length));
       
