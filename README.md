@@ -2,7 +2,7 @@
 
 A powerful customer insights research platform that automatically crawls and analyzes customer feedback from various online sources (Reddit, Twitter, YouTube, Stack Overflow) to provide AI-powered insights about products and services.
 
-![Customer Insights Agent Interface](attached_assets/generated_images/Customer_insights_app_interface_9c2f19d0.png)
+![Customer Insights Agent Interface](attached_assets/image_1758075436572.png)
 
 ## Overview
 
