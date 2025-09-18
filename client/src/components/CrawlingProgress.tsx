@@ -232,15 +232,21 @@ export default function CrawlingProgress({ sessionId }: CrawlingProgressProps) {
     // Only show progress for websites that were actually selected in this session
     let selectedWebsites = session?.websites || [];
     
-    // Include 'custom' if session has customWebsites
+    // Include each custom website URL as a separate entry instead of grouping under 'custom'
     if (session?.customWebsites && session.customWebsites.length > 0) {
-      selectedWebsites = [...selectedWebsites, 'custom'];
+      selectedWebsites = [...selectedWebsites, ...session.customWebsites];
     }
     
     if (selectedWebsites.length > 0) {
       if (websiteStats) {
         const initialProgress = selectedWebsites.map(website => {
-          const stat = websiteStats.find(ws => ws.website === website);
+          // For custom websites, look for stats with website='custom' but identify by the URL
+          const stat = websiteStats.find(ws => {
+            if (session?.customWebsites?.includes(website)) {
+              return ws.website === 'custom';
+            }
+            return ws.website === website;
+          });
           const retryStatus = retryStatuses.get(website);
           return {
             website,
@@ -486,8 +492,9 @@ export default function CrawlingProgress({ sessionId }: CrawlingProgressProps) {
       case 'twitter': return MessageSquare;
       case 'youtube': return Video;
       case 'stackoverflow': return HelpCircle;
-      case 'custom': return Globe;
-      default: return Globe;
+      default:
+        // If it's a custom website URL or unknown, use Globe icon
+        return Globe;
     }
   };
 
@@ -497,8 +504,9 @@ export default function CrawlingProgress({ sessionId }: CrawlingProgressProps) {
       case 'twitter': return 'X (Twitter)';
       case 'youtube': return 'YouTube';
       case 'stackoverflow': return 'Stack Overflow';
-      case 'custom': return 'Custom Websites';
-      default: return website;
+      default:
+        // For custom websites, return the URL itself
+        return website;
     }
   };
 
@@ -993,9 +1001,7 @@ export default function CrawlingProgress({ sessionId }: CrawlingProgressProps) {
                       {source.website === 'twitter' && '@mentions, #hashtags'}
                       {source.website === 'youtube' && 'Tech review channels'}
                       {source.website === 'stackoverflow' && 'Q&A discussions'}
-                      {source.website === 'custom' && session?.metadata?.customDomains && session.metadata.customDomains.length > 0
-                        ? session.metadata.customDomains.slice(0, 3).join(', ') + (session.metadata.customDomains.length > 3 ? ` +${session.metadata.customDomains.length - 3} more` : '')
-                        : source.website === 'custom' && 'No custom domains configured'}
+                      {session?.customWebsites?.includes(source.website) && 'Custom website content'}
                     </span>
                   </div>
                 </div>
