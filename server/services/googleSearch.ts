@@ -164,20 +164,29 @@ export class GoogleSearchService {
 
     try {
       return await this.circuitBreaker.execute(async () => {
-        // Check if we're in cooldown
-        const isInCooldown = await retryManager.isWebsiteInCooldown('global', 'google_cse');
-        if (isInCooldown) {
-          const remainingMs = await retryManager.getCooldownTimeRemaining('global', 'google_cse');
+        // Simple rate limiting without database tracking
+        // Google CSE has its own quota limits, so we'll handle this in-memory
+        const cooldownKey = 'google_cse_cooldown_until';
+        const cooldownUntil = (global as any)[cooldownKey] || 0;
+        
+        if (Date.now() < cooldownUntil) {
+          const remainingMs = cooldownUntil - Date.now();
           console.warn(`[Google Search] In cooldown for ${Math.round(remainingMs / 1000)}s`);
           return [];
         }
-
-        // Track the request for quota management
-        const canMakeRequest = await retryManager.trackRequest('google_cse');
-        if (!canMakeRequest) {
-          console.warn('[Google Search] Quota exceeded, skipping request');
-          return [];
+        
+        const lastRequestKey = 'google_cse_last_request';
+        const lastRequest = (global as any)[lastRequestKey] || 0;
+        const timeSinceLastRequest = Date.now() - lastRequest;
+        const minInterval = 2000; // 2 seconds between requests
+        
+        if (timeSinceLastRequest < minInterval) {
+          const waitTime = minInterval - timeSinceLastRequest;
+          console.warn(`[Google Search] Rate limiting: waiting ${waitTime}ms`);
+          await new Promise(resolve => setTimeout(resolve, waitTime));
         }
+        
+        (global as any)[lastRequestKey] = Date.now();
 
         const searchResults: GoogleSearchResult[] = [];
         let startIndex = 1;
@@ -233,11 +242,14 @@ export class GoogleSearchService {
       const errorMessage = error instanceof Error ? error.message : String(error);
       console.error('[Google Search] Search failed:', errorMessage);
       
-      // Handle different error types
+      // Handle different error types without database tracking
       if (this.isRateLimitError(error)) {
-        console.warn('[Google Search] Rate limit hit, will retry later');
+        console.warn('[Google Search] Rate limit hit - Google CSE quota may be exceeded');
+        // Set a longer cooldown in memory
+        const cooldownKey = 'google_cse_cooldown_until';
+        (global as any)[cooldownKey] = Date.now() + 300000; // 5 minute cooldown
       } else if (this.isPermanentError(error)) {
-        console.error('[Google Search] Permanent error - check configuration');
+        console.error('[Google Search] Permanent error - check service account configuration');
       }
 
       return [];
