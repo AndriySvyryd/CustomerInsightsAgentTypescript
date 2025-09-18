@@ -396,47 +396,65 @@ async function extractGenericComments(html: string, url: string, website: string
   // Add debugging to see what HTML we're working with
   console.log(`[Generic Extractor] HTML length: ${html.length}`);
   console.log(`[Generic Extractor] HTML preview:`, html.substring(0, 500));
+  console.log(`[Generic Extractor] HTML contains key GitHub classes:`);
+  console.log(`- markdown-body: ${html.includes('markdown-body')}`);
+  console.log(`- comment-body: ${html.includes('comment-body')}`);
+  console.log(`- js-comment-body: ${html.includes('js-comment-body')}`);
+  console.log(`- timeline-comment: ${html.includes('timeline-comment')}`);
+  console.log(`- issue-body: ${html.includes('issue-body')}`);
   
-  // Super aggressive extraction strategies
+  // Extremely aggressive extraction strategies for GitHub
   const extractionStrategies = [
-    // Strategy 1: Ultra-flexible GitHub patterns
+    // Strategy 1: Ultra-specific GitHub patterns
     {
-      name: 'GitHub Aggressive',
+      name: 'GitHub Ultra-Specific',
       patterns: [
-        // Any div with comment-related content
-        /<div[^>]*(?:comment|issue|timeline|discussion|body|description)[^>]*>([\s\S]{50,2000}?)<\/div>/gi,
-        // Markdown bodies with more flexible matching
-        /<div[^>]*markdown[^>]*>([\s\S]{50,2000}?)<\/div>/gi,
-        // GitHub issue/PR content areas
-        /<div[^>]*(?:js-|timeline-|issue-)[^>]*>([\s\S]{50,2000}?)<\/div>/gi,
-        // Any substantial div content
-        /<div[^>]*class="[^"]*(?:Box|px-3|py-2|border|markdown)[^"]*"[^>]*>([\s\S]{50,2000}?)<\/div>/gi,
-        // Article and section tags with substantial content
-        /<(?:article|section)[^>]*>([\s\S]{50,2000}?)<\/(?:article|section)>/gi,
+        // Exact GitHub comment patterns
+        /<div[^>]*class="[^"]*js-comment-body[^"]*"[^>]*>([\s\S]*?)<\/div>/gi,
+        /<div[^>]*class="[^"]*comment-body[^"]*"[^>]*>([\s\S]*?)<\/div>/gi,
+        /<div[^>]*class="[^"]*timeline-comment-group[^"]*"[^>]*>([\s\S]*?)<\/div>/gi,
+        /<div[^>]*class="[^"]*timeline-comment[^"]*"[^>]*>([\s\S]*?)<\/div>/gi,
+        /<div[^>]*class="[^"]*issue-body[^"]*"[^>]*>([\s\S]*?)<\/div>/gi,
+        /<div[^>]*class="[^"]*js-discussion[^"]*"[^>]*>([\s\S]*?)<\/div>/gi,
       ]
     },
     
-    // Strategy 2: Paragraph and text content extraction
+    // Strategy 2: GitHub markdown content
     {
-      name: 'Text Content',
+      name: 'GitHub Markdown',
       patterns: [
-        // Multiple paragraphs with meaningful content
-        /<p[^>]*>([\s\S]{30,1000}?)<\/p>/gi,
-        // Divs with substantial text content
-        /<div[^>]*>([\s\S]{100,2000}?)<\/div>/gi,
-        // Spans with longer content
-        /<span[^>]*>([\s\S]{50,1000}?)<\/span>/gi,
-        // List items with content
-        /<li[^>]*>([\s\S]{30,1000}?)<\/li>/gi,
+        /<div[^>]*class="[^"]*markdown-body[^"]*"[^>]*>([\s\S]*?)<\/div>/gi,
+        /<div[^>]*class="[^"]*markdown[^"]*"[^>]*>([\s\S]*?)<\/div>/gi,
+        /<task-lists[^>]*>([\s\S]*?)<\/task-lists>/gi,
       ]
     },
     
-    // Strategy 3: Catch-all extraction
+    // Strategy 3: Any div with meaningful content (very broad)
     {
-      name: 'Catch-All',
+      name: 'Broad Div Content',
       patterns: [
-        // Any tag with substantial text content (very aggressive)
-        /<[^>]*>([\s\S]{100,3000}?)<\/[^>]*>/gi,
+        // Any div with substantial content
+        /<div[^>]*>([\s\S]{150,3000}?)<\/div>/gi,
+      ]
+    },
+    
+    // Strategy 4: Text-based extraction (paragraphs, etc.)
+    {
+      name: 'Text Elements',
+      patterns: [
+        /<p[^>]*>([\s\S]{50,2000}?)<\/p>/gi,
+        /<span[^>]*>([\s\S]{100,1500}?)<\/span>/gi,
+        /<li[^>]*>([\s\S]{50,1000}?)<\/li>/gi,
+        /<td[^>]*>([\s\S]{50,1000}?)<\/td>/gi,
+      ]
+    },
+    
+    // Strategy 5: Ultra-aggressive catch-all
+    {
+      name: 'Ultimate Fallback',
+      patterns: [
+        // Match any substantial text content between any tags
+        />([\s\S]{200,2000}?)</gi,
       ]
     }
   ];
@@ -468,38 +486,46 @@ async function extractGenericComments(html: string, url: string, website: string
           .replace(/&#x2F;/g, '/')
           .trim();
         
-        // More permissive filtering - only skip obvious non-content
+        // Very permissive filtering - only skip the most obvious non-content
         const skipPatterns = [
-          /^(home|login|register|about|contact|privacy|terms|subscribe|follow|share|edit|delete|save|cancel)$/i,
-          /^(next|previous|back|more|less|expand|collapse|show|hide|toggle)$/i,
+          /^(home|login|register|about|contact|privacy|terms|subscribe|follow|share)$/i,
+          /^(edit|delete|save|cancel|close|open)$/i,
+          /^(next|previous|back|more|less|show|hide)$/i,
           /^\d+$/, // Just numbers
-          /^[\s.,;:!?'"()\-\[\]{}]*$/, // Just punctuation
-          /^(©|\(c\)|copyright|all rights reserved)$/i,
-          /^(sign in|sign up|log in|log out)$/i,
-          /^(loading|please wait)$/i,
+          /^[\s.,;:!?'"()\-\[\]{}]+$/, // Only punctuation
+          /^(©|\(c\)|copyright)$/i,
+          /^(sign in|log in)$/i,
+          /^(loading|wait)$/i,
+          /^(\s*\n\s*)+$/, // Only whitespace and newlines
         ];
         
         const shouldSkip = skipPatterns.some(pattern => pattern.test(content));
         
-        // Very permissive content requirements
-        if (!shouldSkip && content.length >= 20 && content.length <= 5000) {
-          // Much more permissive discussion indicators
+        // Extremely permissive content requirements
+        if (!shouldSkip && content.length >= 15 && content.length <= 8000) {
+          // Ultra-permissive discussion indicators
           const discussionIndicators = [
-            // Common discussion words
-            /\b(think|believe|opinion|experience|issue|problem|solution|help|question|answer|thanks|please)\b/i,
-            /\b(good|bad|better|worse|best|worst|like|dislike|love|hate|recommend|suggest)\b/i,
-            /\b(bug|error|feature|improvement|update|version|release|fix|patch|code|implementation)\b/i,
-            // Technical content
-            /\b(function|method|class|variable|parameter|return|import|export|const|let|var)\b/i,
-            /\b(database|table|query|select|insert|update|delete|join|where)\b/i,
-            // Multiple sentences
-            /[.!?]\s+[A-Z]/,
-            // Personal pronouns
-            /\b(I|we|you|they|me|us|my|our|your|their)\b/i,
-            // Questions
+            // Basic discussion/issue words
+            /\b(issue|problem|error|bug|fix|help|solution|question|answer|comment)\b/i,
+            /\b(think|believe|opinion|experience|feel|suggest|recommend|need|want)\b/i,
+            /\b(good|bad|better|worse|best|worst|like|dislike|work|works|working)\b/i,
+            // Technical terms
+            /\b(code|function|method|class|variable|database|query|api|library|framework)\b/i,
+            /\b(version|update|upgrade|install|configure|setup|deploy|build|test)\b/i,
+            /\b(entity|core|framework|dotnet|microsoft|github|repository|project)\b/i,
+            // Common sentence structures
+            /[.!?]\s+[A-Z]/, // Multiple sentences
+            /\b(I|we|you|they|me|us|my|our|your|their|this|that|these|those)\b/i,
+            /\b(when|where|why|how|what|which|should|would|could|can|will|may)\b/i,
+            // Questions and interactions
             /\?/,
-            // Long meaningful content (likely discussion)
-            content.length > 100,
+            /\b(thanks|thank you|please|hello|hi)\b/i,
+            // Numbers and versions (often technical discussions)
+            /\b(v?\d+\.\d+|\d{4}|#\d+)\b/,
+            // Code-like patterns
+            /[{}\[\]();]/,
+            // Any content over 80 characters is likely meaningful
+            content.length > 80,
           ];
           
           const hasDiscussionContent = discussionIndicators.some(indicator => {
@@ -524,10 +550,12 @@ async function extractGenericComments(html: string, url: string, website: string
               }
             });
           } else {
-            console.log(`[Generic Extractor] Skipped content (no discussion indicators):`, content.substring(0, 100) + '...');
+            console.log(`[Generic Extractor] Rejected content (no indicators, ${content.length} chars):`, content.substring(0, 100) + '...');
           }
         } else if (!shouldSkip) {
-          console.log(`[Generic Extractor] Skipped content (length ${content.length}):`, content.substring(0, 100) + '...');
+          console.log(`[Generic Extractor] Rejected content (bad length ${content.length}):`, content.substring(0, 80) + '...');
+        } else {
+          console.log(`[Generic Extractor] Rejected content (skip pattern):`, content.substring(0, 50) + '...');
         }
       }
       
