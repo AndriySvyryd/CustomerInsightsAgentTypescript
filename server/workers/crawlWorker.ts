@@ -4,6 +4,11 @@ import { getTwitterExtractor } from '../services/twitter-extractor';
 import { getYoutubeExtractor } from '../services/youtube-extractor';
 import { vectorDbService } from '../services/vectordb';
 import type { InsertComment } from '@shared/schema';
+import { parse } from 'node-html-parser';
+import { Readability } from '@mozilla/readability';
+import { JSDOM } from 'jsdom';
+import { htmlToText } from 'html-to-text';
+import TurndownService from 'turndown';
 
 // Cost-optimized heuristic language detection function
 function detectLanguageHeuristic(content: string): string {
@@ -403,6 +408,21 @@ async function extractGenericComments(html: string, url: string, website: string
   console.log(`- timeline-comment: ${html.includes('timeline-comment')}`);
   console.log(`- issue-body: ${html.includes('issue-body')}`);
   
+  // Try modern extraction libraries first
+  try {
+    const libraryResults = await tryModernExtractionLibraries(html, url, website);
+    if (libraryResults.length > 0) {
+      console.log(`[Generic Extractor] Modern libraries found ${libraryResults.length} results`);
+      comments.push(...libraryResults);
+      // Return early if we found good content
+      if (libraryResults.length >= 3) {
+        return comments;
+      }
+    }
+  } catch (error) {
+    console.log(`[Generic Extractor] Modern libraries failed:`, error instanceof Error ? error.message : String(error));
+  }
+  
   // Extremely aggressive extraction strategies for GitHub
   const extractionStrategies = [
     // Strategy 1: Ultra-specific GitHub patterns
@@ -569,6 +589,160 @@ async function extractGenericComments(html: string, url: string, website: string
   
   console.log(`[Generic Extractor] Total comments extracted: ${comments.length}`);
   return comments.slice(0, 30); // Increased limit to get more content
+}
+
+async function tryModernExtractionLibraries(html: string, url: string, website: string): Promise<InsertComment[]> {
+  const results: InsertComment[] = [];
+  console.log(`[Modern Libraries] Starting extraction for ${url}`);
+  
+  try {
+    // Strategy 1: Mozilla Readability (best for article content)
+    console.log(`[Modern Libraries] Trying Mozilla Readability...`);
+    const dom = new JSDOM(html, { url });
+    const reader = new Readability(dom.window.document);
+    const article = reader.parse();
+    
+    if (article && article.textContent && article.textContent.length > 100) {
+      console.log(`[Modern Libraries] Readability found article content (${article.textContent.length} chars)`);
+      const languageCode = detectLanguageHeuristic(article.textContent);
+      results.push({
+        sessionId: '',
+        sourceUrl: url,
+        content: cleanText(article.textContent),
+        languageCode,
+        website: 'custom',
+        metadata: { 
+          extractedAt: new Date().toISOString(),
+          extractionStrategy: 'Mozilla Readability',
+          contentLength: article.textContent.length
+        }
+      });
+    }
+  } catch (error) {
+    console.log(`[Modern Libraries] Readability failed:`, error instanceof Error ? error.message : String(error));
+  }
+  
+  try {
+    // Strategy 2: node-html-parser with comment extraction
+    console.log(`[Modern Libraries] Trying node-html-parser...`);
+    const root = parse(html, {
+      comment: true,
+      blockTextElements: {
+        script: false,
+        noscript: false,
+        style: false,
+      }
+    });
+    
+    // Extract GitHub-specific comment structures
+    const githubSelectors = [
+      '.js-comment-body',
+      '.comment-body', 
+      '.timeline-comment',
+      '.issue-body',
+      '.markdown-body',
+      '.js-discussion',
+      '[data-testid="issue-body"]',
+      '[data-testid="comment-body"]',
+    ];
+    
+    for (const selector of githubSelectors) {
+      const elements = root.querySelectorAll(selector);
+      console.log(`[Modern Libraries] Found ${elements.length} elements for selector: ${selector}`);
+      
+      for (const element of elements) {
+        const text = element.innerText || element.text;
+        if (text && text.length > 50 && text.length < 5000) {
+          const cleanedText = cleanText(text);
+          if (cleanedText.length > 30) {
+            console.log(`[Modern Libraries] node-html-parser found content (${cleanedText.length} chars): ${cleanedText.substring(0, 100)}...`);
+            const languageCode = detectLanguageHeuristic(cleanedText);
+            results.push({
+              sessionId: '',
+              sourceUrl: url,
+              content: cleanedText,
+              languageCode,
+              website: 'custom',
+              metadata: { 
+                extractedAt: new Date().toISOString(),
+                extractionStrategy: `node-html-parser-${selector}`,
+                contentLength: cleanedText.length
+              }
+            });
+          }
+        }
+      }
+    }
+  } catch (error) {
+    console.log(`[Modern Libraries] node-html-parser failed:`, error instanceof Error ? error.message : String(error));
+  }
+  
+  try {
+    // Strategy 3: html-to-text for better text extraction
+    console.log(`[Modern Libraries] Trying html-to-text conversion...`);
+    const textContent = htmlToText(html, {
+      wordwrap: false,
+      selectors: [
+        { selector: 'script', format: 'skip' },
+        { selector: 'style', format: 'skip' },
+        { selector: '.js-comment-body', options: { uppercase: false } },
+        { selector: '.comment-body', options: { uppercase: false } },
+        { selector: '.timeline-comment', options: { uppercase: false } },
+        { selector: '.issue-body', options: { uppercase: false } },
+        { selector: '.markdown-body', options: { uppercase: false } },
+      ]
+    });
+    
+    // Split by lines and extract meaningful paragraphs
+    const paragraphs = textContent
+      .split('\n\n')
+      .map(p => p.trim())
+      .filter(p => p.length > 100 && p.length < 3000)
+      .filter(p => {
+        // Check for discussion indicators
+        return /\b(issue|problem|error|bug|fix|help|solution|question|answer|think|believe|experience)\b/i.test(p) ||
+               /\b(entity|framework|core|database|dotnet|github)\b/i.test(p) ||
+               p.includes('?') ||
+               p.length > 200;
+      });
+    
+    console.log(`[Modern Libraries] html-to-text found ${paragraphs.length} meaningful paragraphs`);
+    
+    for (const paragraph of paragraphs.slice(0, 10)) { // Limit to 10 best paragraphs
+      const cleanedText = cleanText(paragraph);
+      if (cleanedText.length > 50) {
+        console.log(`[Modern Libraries] html-to-text found paragraph (${cleanedText.length} chars): ${cleanedText.substring(0, 100)}...`);
+        const languageCode = detectLanguageHeuristic(cleanedText);
+        results.push({
+          sessionId: '',
+          sourceUrl: url,
+          content: cleanedText,
+          languageCode,
+          website: 'custom',
+          metadata: { 
+            extractedAt: new Date().toISOString(),
+            extractionStrategy: 'html-to-text',
+            contentLength: cleanedText.length
+          }
+        });
+      }
+    }
+  } catch (error) {
+    console.log(`[Modern Libraries] html-to-text failed:`, error instanceof Error ? error.message : String(error));
+  }
+  
+  console.log(`[Modern Libraries] Total results: ${results.length}`);
+  return results;
+}
+
+function cleanText(text: string): string {
+  return text
+    .replace(/\s+/g, ' ')
+    .replace(/[\x00-\x1F\x7F-\x9F]/g, '') // Remove control characters
+    .replace(/\n\s*\n/g, '\n') // Collapse multiple newlines
+    .replace(/\t+/g, ' ') // Replace tabs with spaces
+    .replace(/^\s+|\s+$/gm, '') // Trim each line
+    .trim();
 }
 
 // Worker main logic
