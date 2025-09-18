@@ -97,6 +97,54 @@ STACKEXCHANGE_API_KEY=your_stackexchange_api_key
 6. Copy the API key and add it to your environment variables
 7. Note: Higher quotas are available with a registered key vs anonymous access
 
+### Google Custom Search Engine (Optional - for Custom Website Search)
+```
+GOOGLE_CSE_KEY=your_service_account_json_credentials
+GOOGLE_CSE_CX=your_custom_search_engine_id
+```
+
+**How to set up Google Custom Search with Service Account:**
+
+1. **Create a Google Cloud Project:**
+   - Go to https://console.cloud.google.com/
+   - Create a new project or select an existing one
+   
+2. **Enable Custom Search API:**
+   - Navigate to "APIs & Services" > "Library"
+   - Search for "Custom Search API" and enable it
+   
+3. **Create a Service Account:**
+   - Go to "APIs & Services" > "Credentials"
+   - Click "Create Credentials" > "Service Account"
+   - Fill in the service account details
+   - Click "Create and Continue"
+   - Skip the optional steps and click "Done"
+   
+4. **Generate Service Account Key:**
+   - Click on the created service account
+   - Go to the "Keys" tab
+   - Click "Add Key" > "Create new key"
+   - Select "JSON" format and download the file
+   - Copy the entire JSON content and add it as `GOOGLE_CSE_KEY` environment variable
+   
+5. **Create Custom Search Engine:**
+   - Go to https://cse.google.com/
+   - Click "New search engine"
+   - Add "*.com" (or your preferred domains) as sites to search
+   - Click "Create"
+   - Copy the Search Engine ID and add it as `GOOGLE_CSE_CX` environment variable
+   
+6. **Configure Search Engine (Optional):**
+   - Edit your search engine settings
+   - Under "Setup" > "Basics", you can refine which sites to search
+   - Enable "Search the entire web" for broader results
+
+**What this enables:**
+When you add custom websites to your research, the system will use Google's search to discover multiple relevant pages on each domain instead of just crawling the homepage URL. This significantly improves the quality and quantity of data collected from custom websites.
+
+**Without these credentials:**
+Custom website crawling will still work but will only crawl the exact URLs you provide, without discovering additional relevant pages.
+
 ### Session Management
 ```
 SESSION_SECRET=your_session_secret_key

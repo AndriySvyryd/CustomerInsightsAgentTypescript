@@ -1,4 +1,6 @@
 import { retryManager } from './retry-manager';
+import { google } from 'googleapis';
+import { JWT } from 'google-auth-library';
 
 interface GoogleSearchResult {
   title: string;
@@ -93,9 +95,10 @@ class CircuitBreaker {
 }
 
 export class GoogleSearchService {
-  private readonly apiKey: string | undefined;
+  private readonly serviceAccount: any | undefined;
   private readonly cxId: string | undefined;
-  private readonly baseUrl = 'https://customsearch.googleapis.com/customsearch/v1';
+  private readonly authClient: JWT | undefined;
+  private readonly customSearch: any;
   
   private circuitBreaker = new CircuitBreaker({
     failureThreshold: 5,
@@ -108,11 +111,29 @@ export class GoogleSearchService {
   private readonly ABSOLUTE_MAX_RESULTS = 20; // Our internal limit
 
   constructor() {
-    this.apiKey = process.env.GOOGLE_CSE_KEY;
     this.cxId = process.env.GOOGLE_CSE_CX;
+    
+    // Parse service account credentials from JSON
+    try {
+      if (process.env.GOOGLE_CSE_KEY) {
+        this.serviceAccount = JSON.parse(process.env.GOOGLE_CSE_KEY);
+        
+        // Create JWT auth client for service account
+        this.authClient = new JWT({
+          email: this.serviceAccount.client_email,
+          key: this.serviceAccount.private_key,
+          scopes: ['https://www.googleapis.com/auth/cse']
+        });
+        
+        // Initialize Custom Search API client
+        this.customSearch = google.customsearch({ version: 'v1', auth: this.authClient });
+      }
+    } catch (error) {
+      console.error('[Google Search] Failed to parse service account credentials:', error instanceof Error ? error.message : String(error));
+    }
 
-    if (!this.apiKey || !this.cxId) {
-      console.warn('[Google Search] Missing required environment variables GOOGLE_CSE_KEY or GOOGLE_CSE_CX');
+    if (!this.serviceAccount || !this.cxId) {
+      console.warn('[Google Search] Missing required environment variables GOOGLE_CSE_KEY (service account JSON) or GOOGLE_CSE_CX');
     }
   }
 
@@ -124,8 +145,8 @@ export class GoogleSearchService {
    * @returns Array of unique URLs found on the domain
    */
   async searchSite(domain: string, keywords: string, maxResults: number = 10): Promise<string[]> {
-    if (!this.apiKey || !this.cxId) {
-      console.error('[Google Search] API credentials not configured');
+    if (!this.customSearch || !this.cxId) {
+      console.error('[Google Search] Service account credentials not configured');
       return [];
     }
 
@@ -234,59 +255,32 @@ export class GoogleSearchService {
   ): Promise<GoogleSearchResult[]> {
     const query = `${keywords} site:${domain}`;
     
-    const params = new URLSearchParams({
-      key: this.apiKey!,
-      cx: this.cxId!,
-      q: query,
-      start: startIndex.toString(),
-      num: numResults.toString(),
-      safe: 'off', // Don't filter results
-      fields: 'items(title,link,snippet,formattedUrl,displayLink),queries,searchInformation,error'
-    });
-
-    const url = `${this.baseUrl}?${params.toString()}`;
-    
     console.log(`[Google Search] API Request: ${query} (start: ${startIndex}, num: ${numResults})`);
     
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), this.REQUEST_TIMEOUT);
-
     try {
-      const response = await fetch(url, {
-        method: 'GET',
-        signal: controller.signal,
-        headers: {
-          'User-Agent': 'Research-Crawler/1.0',
-          'Accept': 'application/json'
-        }
+      const response = await this.customSearch.cse.list({
+        cx: this.cxId!,
+        q: query,
+        start: startIndex,
+        num: numResults,
+        safe: 'off',
+        fields: 'items(title,link,snippet,formattedUrl,displayLink),queries,searchInformation'
       });
 
-      clearTimeout(timeoutId);
-
-      if (!response.ok) {
-        const errorText = await response.text().catch(() => 'Unknown error');
-        throw new Error(`Google CSE API error ${response.status}: ${errorText}`);
-      }
-
-      const data: GoogleSearchResponse = await response.json();
-      
-      // Check for API-level errors
-      if (data.error) {
-        const error = data.error;
-        throw new Error(`Google CSE API error ${error.code}: ${error.message}`);
-      }
-
       // Return the search results
-      const results = data.items || [];
+      const results = response.data.items || [];
       console.log(`[Google Search] API returned ${results.length} results`);
       
       return results;
 
     } catch (error) {
-      clearTimeout(timeoutId);
-      
-      if (error instanceof Error && error.name === 'AbortError') {
-        throw new Error(`Google CSE API request timed out after ${this.REQUEST_TIMEOUT}ms`);
+      // Handle Google API errors
+      if (error instanceof Error) {
+        const errorMessage = error.message;
+        console.error(`[Google Search] API error: ${errorMessage}`);
+        
+        // Re-throw with a more descriptive message
+        throw new Error(`Google CSE API error: ${errorMessage}`);
       }
       
       throw error;
@@ -426,13 +420,13 @@ export class GoogleSearchService {
   getStatus(): {
     configured: boolean;
     circuitBreakerState: string;
-    hasApiKey: boolean;
+    hasServiceAccount: boolean;
     hasCxId: boolean;
   } {
     return {
-      configured: !!(this.apiKey && this.cxId),
+      configured: !!(this.customSearch && this.cxId),
       circuitBreakerState: this.circuitBreaker.getState(),
-      hasApiKey: !!this.apiKey,
+      hasServiceAccount: !!this.serviceAccount,
       hasCxId: !!this.cxId
     };
   }
