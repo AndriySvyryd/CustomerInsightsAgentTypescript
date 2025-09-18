@@ -45,6 +45,8 @@ Preferred communication style: Simple, everyday language.
   - Answer generation using GPT-5 model
   - Semantic similarity search for relevant comment retrieval
 - **Vector Search**: PostgreSQL vector columns with cosine similarity for finding relevant customer feedback
+  - **Smart Question Enhancement**: Automatically adds product context to user questions if not already present to improve search relevance
+  - **Product-aware Embeddings**: Vector search now includes product names in queries for more targeted results
 
 ### Web Scraping Architecture
 - **Multi-threaded Crawling**: Worker threads for parallel data collection

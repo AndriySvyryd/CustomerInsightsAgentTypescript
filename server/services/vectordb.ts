@@ -46,9 +46,19 @@ export class VectorDbService {
     try {
       console.log(`Using vector search for question: "${question}"`);
 
-      // Generate embedding for the question
-      console.log("Generating embedding for question...");
-      const questionEmbedding = await openaiService.createEmbedding(question);
+      // Get session info to enhance question with product context
+      const session = await storage.getResearchSession(sessionId);
+      if (!session) {
+        throw new Error(`Session ${sessionId} not found`);
+      }
+
+      // Enhance question with product context for better vector search relevance
+      const enhancedQuestion = this.enhanceQuestionWithProduct(question, session.product);
+      console.log(`Enhanced question: "${enhancedQuestion}"`);
+
+      // Generate embedding for the enhanced question
+      console.log("Generating embedding for enhanced question...");
+      const questionEmbedding = await openaiService.createEmbedding(enhancedQuestion);
       console.log(
         "Question embedding generated successfully",
         questionEmbedding ? questionEmbedding.length : "null",
@@ -95,7 +105,7 @@ export class VectorDbService {
             `Source: ${comment.anchorUrl}\nContent: ${comment.content.slice(0, 10000)}`, // Limit content length to avoid token overflow
         );
 
-        const result = await openaiService.generateAnswer(question, context);
+        const result = await openaiService.generateAnswer(enhancedQuestion, context);
         const answer = result.answer;
 
         const sources = sampleComments.slice(0, 10).map((comment) => ({
@@ -157,7 +167,7 @@ export class VectorDbService {
           `Context size: ${context.join("\n\n---\n\n").length} characters`,
         );
 
-        result = await openaiService.generateAnswer(question, context);
+        result = await openaiService.generateAnswer(enhancedQuestion, context);
 
         console.log("Answer generated:", result.answer ? "non-empty" : "empty");
         console.log("Answer length:", result.answer?.length || 0);
@@ -205,6 +215,37 @@ export class VectorDbService {
       console.error("Error answering question:", error);
       throw new Error("Failed to process question with vector search");
     }
+  }
+
+  /**
+   * Enhances a user question with product context for better vector search relevance
+   */
+  private enhanceQuestionWithProduct(question: string, productName: string): string {
+    // Create variations and synonyms of the product name to check against
+    const productVariations = [
+      productName.toLowerCase(),
+      productName.toLowerCase().replace(/\s+/g, ''),
+      productName.toLowerCase().replace(/[^a-z0-9]/g, ''),
+      ...productName.toLowerCase().split(/\s+/),
+    ];
+
+    const questionLower = question.toLowerCase();
+    
+    // Check if question already contains the product name or its variations
+    const hasProductContext = productVariations.some(variation => {
+      if (variation.length < 2) return false; // Skip very short variations
+      return questionLower.includes(variation);
+    });
+
+    if (hasProductContext) {
+      console.log(`Question already contains product context, using as-is`);
+      return question;
+    }
+
+    // Add product context to the question for better vector search
+    const enhancedQuestion = `${question} regarding ${productName}`;
+    console.log(`Added product context: "${productName}" to question`);
+    return enhancedQuestion;
   }
 
   async getSessionVectorStats(sessionId: string): Promise<{
