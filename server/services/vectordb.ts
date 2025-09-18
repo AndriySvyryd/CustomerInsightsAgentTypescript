@@ -220,21 +220,33 @@ export class VectorDbService {
   /**
    * Enhances a user question with product context for better vector search relevance
    */
-  private enhanceQuestionWithProduct(question: string, productName: string): string {
-    // Create variations and synonyms of the product name to check against
-    const productVariations = [
-      productName.toLowerCase(),
-      productName.toLowerCase().replace(/\s+/g, ''),
-      productName.toLowerCase().replace(/[^a-z0-9]/g, ''),
-      ...productName.toLowerCase().split(/\s+/),
-    ];
+  private enhanceQuestionWithProduct(question: string, productField: string): string {
+    // Parse comma-separated synonyms from the product field
+    const productSynonyms = productField.split(',').map(s => s.trim()).filter(s => s.length > 0);
+    
+    if (productSynonyms.length === 0) {
+      console.log(`No product synonyms found, using question as-is`);
+      return question;
+    }
 
     const questionLower = question.toLowerCase();
     
-    // Check if question already contains the product name or its variations
-    const hasProductContext = productVariations.some(variation => {
-      if (variation.length < 2) return false; // Skip very short variations
-      return questionLower.includes(variation);
+    // Check if question already contains any of the product synonyms
+    const hasProductContext = productSynonyms.some(synonym => {
+      const synonymLower = synonym.toLowerCase();
+      
+      // Create variations of this synonym to check against
+      const synonymVariations = [
+        synonymLower,
+        synonymLower.replace(/\s+/g, ''),
+        synonymLower.replace(/[^a-z0-9]/g, ''),
+        ...synonymLower.split(/\s+/).filter(word => word.length > 2), // Only meaningful words
+      ];
+      
+      return synonymVariations.some(variation => {
+        if (variation.length < 2) return false; // Skip very short variations
+        return questionLower.includes(variation);
+      });
     });
 
     if (hasProductContext) {
@@ -242,9 +254,10 @@ export class VectorDbService {
       return question;
     }
 
-    // Add product context to the question for better vector search
-    const enhancedQuestion = `${question} regarding ${productName}`;
-    console.log(`Added product context: "${productName}" to question`);
+    // Add product context using the first synonym (primary product name)
+    const primaryProductName = productSynonyms[0];
+    const enhancedQuestion = `${question} regarding ${primaryProductName}`;
+    console.log(`Added product context: "${primaryProductName}" to question (from synonyms: ${productSynonyms.join(', ')})`);
     return enhancedQuestion;
   }
 
