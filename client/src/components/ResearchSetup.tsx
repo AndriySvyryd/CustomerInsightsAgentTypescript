@@ -3,7 +3,7 @@ import { useMutation } from "@tanstack/react-query";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
-import { Settings, Play, X, ArrowLeft, ArrowRight } from "lucide-react";
+import { Settings, Play, X, ArrowLeft, ArrowRight, AlertCircle, CheckCircle, Loader } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -49,6 +49,8 @@ export default function ResearchSetup({ onSessionCreated, onCancel }: ResearchSe
   const [currentStep, setCurrentStep] = useState<'setup' | 'subreddits' | 'starting'>('setup');
   const [tempSessionId, setTempSessionId] = useState<string>('');
   const [subredditSelectionCount, setSubredditSelectionCount] = useState(0);
+  const [urlValidationState, setUrlValidationState] = useState<{[url: string]: 'idle' | 'validating' | 'valid' | 'invalid'}>({});
+  const [urlValidationErrors, setUrlValidationErrors] = useState<{[url: string]: string}>({});
   const { toast } = useToast();
 
   const form = useForm<FormData>({
@@ -138,9 +140,106 @@ export default function ResearchSetup({ onSessionCreated, onCancel }: ResearchSe
     );
   };
 
-  const addCustomWebsite = (website: string) => {
-    if (website && !customWebsites.includes(website)) {
-      setCustomWebsites(prev => [...prev, website]);
+  const validateUrl = async (url: string): Promise<{isValid: boolean, error?: string}> => {
+    // Basic URL format validation
+    if (!url.trim()) {
+      return { isValid: false, error: 'URL cannot be empty' };
+    }
+
+    // Add protocol if missing
+    let validatedUrl = url.trim();
+    if (!validatedUrl.startsWith('http://') && !validatedUrl.startsWith('https://')) {
+      validatedUrl = 'https://' + validatedUrl;
+    }
+
+    try {
+      const urlObj = new URL(validatedUrl);
+      
+      // Check for valid protocol
+      if (urlObj.protocol !== 'http:' && urlObj.protocol !== 'https:') {
+        return { isValid: false, error: 'URL must use http or https protocol' };
+      }
+
+      // Check for valid hostname
+      if (!urlObj.hostname || urlObj.hostname.length === 0) {
+        return { isValid: false, error: 'Invalid hostname' };
+      }
+
+      // Basic domain validation
+      const domainRegex = /^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\.([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?))*$/;
+      if (!domainRegex.test(urlObj.hostname)) {
+        return { isValid: false, error: 'Invalid domain format' };
+      }
+
+      // Check for localhost or private IPs (basic security)
+      if (urlObj.hostname === 'localhost' || 
+          urlObj.hostname.startsWith('127.') ||
+          urlObj.hostname.startsWith('192.168.') ||
+          urlObj.hostname.startsWith('10.') ||
+          urlObj.hostname.match(/^172\.(1[6-9]|2[0-9]|3[0-1])\./)) {
+        return { isValid: false, error: 'Private/local URLs are not allowed' };
+      }
+
+      return { isValid: true };
+    } catch (error) {
+      return { isValid: false, error: 'Invalid URL format' };
+    }
+  };
+
+  const addCustomWebsite = async (website: string) => {
+    if (!website.trim()) return;
+    
+    const cleanWebsite = website.trim();
+    
+    // Check if already exists
+    if (customWebsites.includes(cleanWebsite)) {
+      toast({
+        title: "Website already added",
+        description: "This website is already in your list.",
+        variant: "destructive",
+      });
+      return;
+    }
+
+    // Set validating state
+    setUrlValidationState(prev => ({ ...prev, [cleanWebsite]: 'validating' }));
+    setUrlValidationErrors(prev => ({ ...prev, [cleanWebsite]: '' }));
+
+    // Validate URL
+    const validation = await validateUrl(cleanWebsite);
+    
+    if (validation.isValid) {
+      // Add protocol if missing for the final URL
+      let finalUrl = cleanWebsite;
+      if (!finalUrl.startsWith('http://') && !finalUrl.startsWith('https://')) {
+        finalUrl = 'https://' + finalUrl;
+      }
+      
+      setCustomWebsites(prev => [...prev, finalUrl]);
+      setUrlValidationState(prev => ({ ...prev, [cleanWebsite]: 'valid' }));
+      
+      // Clear the validation state after a short delay
+      setTimeout(() => {
+        setUrlValidationState(prev => {
+          const newState = { ...prev };
+          delete newState[cleanWebsite];
+          return newState;
+        });
+        setUrlValidationErrors(prev => {
+          const newErrors = { ...prev };
+          delete newErrors[cleanWebsite];
+          return newErrors;
+        });
+      }, 1000);
+    } else {
+      setUrlValidationState(prev => ({ ...prev, [cleanWebsite]: 'invalid' }));
+      setUrlValidationErrors(prev => ({ ...prev, [cleanWebsite]: validation.error || 'Invalid URL' }));
+      
+      toast({
+        title: "Invalid website URL",
+        description: validation.error || 'Please check the URL format and try again.',
+        variant: "destructive",
+      });
     }
   };
 
@@ -340,44 +439,130 @@ export default function ResearchSetup({ onSessionCreated, onCancel }: ResearchSe
                 <Label htmlFor="custom-website" className="text-sm">
                   Custom Websites
                 </Label>
-                <div className="flex gap-2 mt-2">
-                  <Input
-                    id="custom-website"
-                    placeholder="https://example.com"
-                    onKeyPress={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        const target = e.target as HTMLInputElement;
-                        addCustomWebsite(target.value);
-                        target.value = '';
-                      }
-                    }}
-                    data-testid="input-custom-website"
-                  />
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    onClick={(e) => {
-                      const input = e.currentTarget.previousElementSibling as HTMLInputElement;
-                      addCustomWebsite(input.value);
-                      input.value = '';
-                    }}
-                    data-testid="button-add-website"
-                  >
-                    Add
-                  </Button>
+                <div className="space-y-2">
+                  <div className="flex gap-2 mt-2">
+                    <div className="flex-1 relative">
+                      <Input
+                        id="custom-website"
+                        placeholder="https://example.com or example.com"
+                        onKeyPress={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            const target = e.target as HTMLInputElement;
+                            const url = target.value.trim();
+                            if (url) {
+                              addCustomWebsite(url);
+                              target.value = '';
+                            }
+                          }
+                        }}
+                        onChange={(e) => {
+                          const url = e.target.value.trim();
+                          if (url && urlValidationState[url] === 'invalid') {
+                            // Clear validation state when user starts typing to fix the URL
+                            setUrlValidationState(prev => {
+                              const newState = { ...prev };
+                              delete newState[url];
+                              return newState;
+                            });
+                            setUrlValidationErrors(prev => {
+                              const newErrors = { ...prev };
+                              delete newErrors[url];
+                              return newErrors;
+                            });
+                          }
+                        }}
+                        className={(() => {
+                          const currentValue = (document.getElementById('custom-website') as HTMLInputElement)?.value?.trim();
+                          if (!currentValue) return '';
+                          const state = urlValidationState[currentValue];
+                          if (state === 'invalid') return 'border-red-500 focus-visible:ring-red-500';
+                          if (state === 'valid') return 'border-green-500 focus-visible:ring-green-500';
+                          return '';
+                        })()}
+                        data-testid="input-custom-website"
+                      />
+                      {(() => {
+                        const currentValue = (document.getElementById('custom-website') as HTMLInputElement)?.value?.trim();
+                        if (!currentValue) return null;
+                        const state = urlValidationState[currentValue];
+                        if (state === 'validating') {
+                          return (
+                            <div className="absolute right-3 top-1/2 transform -translate-y-1/2">
+                              <Loader className="w-4 h-4 animate-spin text-muted-foreground" />
+                            </div>
+                          );
+                        }
+                        if (state === 'invalid') {
+                          return (
+                            <div className="absolute right-3 top-1/2 transform -translate-y-1/2">
+                              <AlertCircle className="w-4 h-4 text-red-500" />
+                            </div>
+                          );
+                        }
+                        if (state === 'valid') {
+                          return (
+                            <div className="absolute right-3 top-1/2 transform -translate-y-1/2">
+                              <CheckCircle className="w-4 h-4 text-green-500" />
+                            </div>
+                          );
+                        }
+                        return null;
+                      })()}
+                    </div>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      onClick={(e) => {
+                        const input = e.currentTarget.previousElementSibling?.querySelector('input') as HTMLInputElement;
+                        const url = input?.value?.trim();
+                        if (url) {
+                          addCustomWebsite(url);
+                          input.value = '';
+                        }
+                      }}
+                      data-testid="button-add-website"
+                    >
+                      Add
+                    </Button>
+                  </div>
+                  
+                  {/* Validation error display */}
+                  {(() => {
+                    const currentValue = (document.getElementById('custom-website') as HTMLInputElement)?.value?.trim();
+                    if (!currentValue) return null;
+                    const error = urlValidationErrors[currentValue];
+                    if (error && urlValidationState[currentValue] === 'invalid') {
+                      return (
+                        <div className="flex items-center gap-2 text-sm text-red-600 dark:text-red-400">
+                          <AlertCircle className="w-4 h-4" />
+                          <span>{error}</span>
+                        </div>
+                      );
+                    }
+                    return null;
+                  })()}
+                  
+                  <div className="text-xs text-muted-foreground">
+                    Enter a website URL to crawl for relevant content. Protocol (https://) will be added automatically if not provided.
+                  </div>
                 </div>
                 
+                {/* Display added custom websites */}
                 {customWebsites.length > 0 && (
-                  <div className="mt-2 space-y-1">
+                  <div className="mt-3 space-y-1">
                     {customWebsites.map((website) => (
-                      <div key={website} className="flex items-center justify-between bg-muted/50 px-2 py-1 rounded text-sm">
-                        <span className="truncate">{website}</span>
+                      <div key={website} className="flex items-center justify-between bg-green-50 dark:bg-green-950/20 border border-green-200 dark:border-green-800 px-3 py-2 rounded text-sm">
+                        <div className="flex items-center gap-2 min-w-0 flex-1">
+                          <CheckCircle className="w-4 h-4 text-green-600 dark:text-green-400 flex-shrink-0" />
+                          <span className="truncate text-green-800 dark:text-green-200">{website}</span>
+                        </div>
                         <Button
                           type="button"
                           variant="ghost"
                           size="sm"
                           onClick={() => removeCustomWebsite(website)}
+                          className="h-6 w-6 p-0 hover:bg-green-200 dark:hover:bg-green-800"
                           data-testid={`button-remove-${website}`}
                         >
                           <X className="w-3 h-3" />
@@ -386,6 +571,7 @@ export default function ResearchSetup({ onSessionCreated, onCancel }: ResearchSe
                     ))}
                   </div>
                 )}
+                
               </div>
 
               {/* StackOverflow Tags Section */}
