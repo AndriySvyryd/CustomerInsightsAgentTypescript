@@ -392,37 +392,147 @@ async function extractStackOverflowComments(html: string, url: string): Promise<
 async function extractGenericComments(html: string, url: string, website: string): Promise<InsertComment[]> {
   const comments: InsertComment[] = [];
   
-  // Generic comment extraction for custom websites
-  const patterns = [
-    /<div[^>]*class="[^"]*comment[^"]*"[^>]*>([\s\S]*?)<\/div>/g,
-    /<p[^>]*class="[^"]*comment[^"]*"[^>]*>([\s\S]*?)<\/p>/g,
-    /<article[^>]*>([\s\S]*?)<\/article>/g,
+  // Enhanced comment extraction patterns for diverse web structures
+  const extractionStrategies = [
+    // Strategy 1: GitHub-style comments and discussions
+    {
+      name: 'GitHub Issues & Discussions',
+      patterns: [
+        // GitHub issue/PR comments
+        /<div[^>]*class="[^"]*js-comment-body[^"]*"[^>]*>([\s\S]*?)<\/div>/gi,
+        /<div[^>]*class="[^"]*comment-body[^"]*"[^>]*>([\s\S]*?)<\/div>/gi,
+        /<div[^>]*class="[^"]*timeline-comment[^"]*"[^>]*>([\s\S]*?)<\/div>/gi,
+        // GitHub issue descriptions
+        /<div[^>]*class="[^"]*js-discussion[^"]*"[^>]*>([\s\S]*?)<\/div>/gi,
+        /<div[^>]*class="[^"]*issue-body[^"]*"[^>]*>([\s\S]*?)<\/div>/gi,
+        // GitHub markdown content
+        /<div[^>]*class="[^"]*markdown-body[^"]*"[^>]*>([\s\S]*?)<\/div>/gi,
+      ]
+    },
+    
+    // Strategy 2: Traditional comment systems
+    {
+      name: 'Traditional Comments',
+      patterns: [
+        /<div[^>]*class="[^"]*comment[^"]*"[^>]*>([\s\S]*?)<\/div>/gi,
+        /<li[^>]*class="[^"]*comment[^"]*"[^>]*>([\s\S]*?)<\/li>/gi,
+        /<article[^>]*class="[^"]*comment[^"]*"[^>]*>([\s\S]*?)<\/article>/gi,
+        /<section[^>]*class="[^"]*comment[^"]*"[^>]*>([\s\S]*?)<\/section>/gi,
+      ]
+    },
+    
+    // Strategy 3: Forum and discussion posts
+    {
+      name: 'Forum Posts',
+      patterns: [
+        /<div[^>]*class="[^"]*post[^"]*"[^>]*>([\s\S]*?)<\/div>/gi,
+        /<div[^>]*class="[^"]*message[^"]*"[^>]*>([\s\S]*?)<\/div>/gi,
+        /<div[^>]*class="[^"]*discussion[^"]*"[^>]*>([\s\S]*?)<\/div>/gi,
+        /<div[^>]*class="[^"]*thread[^"]*"[^>]*>([\s\S]*?)<\/div>/gi,
+        /<div[^>]*class="[^"]*reply[^"]*"[^>]*>([\s\S]*?)<\/div>/gi,
+      ]
+    },
+    
+    // Strategy 4: Review and feedback content
+    {
+      name: 'Reviews & Feedback',
+      patterns: [
+        /<div[^>]*class="[^"]*review[^"]*"[^>]*>([\s\S]*?)<\/div>/gi,
+        /<div[^>]*class="[^"]*feedback[^"]*"[^>]*>([\s\S]*?)<\/div>/gi,
+        /<div[^>]*class="[^"]*testimonial[^"]*"[^>]*>([\s\S]*?)<\/div>/gi,
+        /<div[^>]*class="[^"]*opinion[^"]*"[^>]*>([\s\S]*?)<\/div>/gi,
+      ]
+    },
+    
+    // Strategy 5: General content areas
+    {
+      name: 'Content Areas',
+      patterns: [
+        /<article[^>]*>([\s\S]*?)<\/article>/gi,
+        /<main[^>]*>([\s\S]*?)<\/main>/gi,
+        /<div[^>]*class="[^"]*content[^"]*"[^>]*>([\s\S]*?)<\/div>/gi,
+        /<div[^>]*class="[^"]*body[^"]*"[^>]*>([\s\S]*?)<\/div>/gi,
+      ]
+    }
   ];
 
-  for (const pattern of patterns) {
-    const matches = html.match(pattern) || [];
+  // Try each strategy until we find meaningful content
+  for (const strategy of extractionStrategies) {
+    console.log(`[Generic Extractor] Trying strategy: ${strategy.name}`);
     
-    for (const match of matches.slice(0, 20)) {
-      const content = match.replace(/<[^>]*>/g, '').trim();
-      if (content.length > 20) {
-        const languageCode = detectLanguageHeuristic(content);
-        console.log('[Generic Extractor] Using cost-optimized heuristic language detection:', languageCode);
+    for (const pattern of strategy.patterns) {
+      const matches = html.match(pattern) || [];
+      
+      for (const match of matches.slice(0, 30)) {
+        // Clean up HTML and extract meaningful text
+        let content = match
+          // Remove HTML tags but preserve structure
+          .replace(/<script[^>]*>[\s\S]*?<\/script>/gi, '')
+          .replace(/<style[^>]*>[\s\S]*?<\/style>/gi, '')
+          .replace(/<[^>]*>/g, ' ')
+          // Clean up whitespace and special characters
+          .replace(/\s+/g, ' ')
+          .replace(/&nbsp;/g, ' ')
+          .replace(/&quot;/g, '"')
+          .replace(/&lt;/g, '<')
+          .replace(/&gt;/g, '>')
+          .replace(/&amp;/g, '&')
+          .trim();
         
-        comments.push({
-          sessionId: '',
-          sourceUrl: url,
-          content,
-          languageCode,
-          website: 'custom',
-          metadata: { extractedAt: new Date().toISOString() }
-        });
+        // Filter out navigation, UI elements, and boilerplate
+        const skipPatterns = [
+          /^(home|login|register|about|contact|privacy|terms|subscribe|follow|share)$/i,
+          /^(next|previous|back|more|less|expand|collapse|show|hide)$/i,
+          /^\d+$/, // Just numbers
+          /^[\s.,;:!?'"()\-\[\]{}]*$/, // Just punctuation and whitespace
+          /^(©|\(c\)|copyright|all rights reserved)/i,
+        ];
+        
+        const shouldSkip = skipPatterns.some(pattern => pattern.test(content));
+        
+        // Ensure content is substantial and meaningful
+        if (!shouldSkip && content.length >= 30 && content.length <= 5000) {
+          // Check if content contains meaningful discussion indicators
+          const discussionIndicators = [
+            /\b(think|believe|opinion|experience|issue|problem|solution|help|question|answer|thanks|please)\b/i,
+            /\b(good|bad|better|worse|best|worst|like|dislike|love|hate|recommend|suggest)\b/i,
+            /\b(bug|error|feature|improvement|update|version|release|fix|patch)\b/i,
+            /[.!?]\s+[A-Z]/, // Multiple sentences
+            /\b(I|we|you|they|me|us)\b/i, // Personal pronouns indicating human content
+          ];
+          
+          const hasDiscussionContent = discussionIndicators.some(indicator => indicator.test(content));
+          
+          if (hasDiscussionContent) {
+            const languageCode = detectLanguageHeuristic(content);
+            console.log(`[Generic Extractor] Found content via ${strategy.name}:`, content.substring(0, 100) + '...');
+            
+            comments.push({
+              sessionId: '',
+              sourceUrl: url,
+              content,
+              languageCode,
+              website: 'custom',
+              metadata: { 
+                extractedAt: new Date().toISOString(),
+                extractionStrategy: strategy.name,
+                contentLength: content.length
+              }
+            });
+          }
+        }
+      }
+      
+      // If we found good content with this strategy, no need to try others
+      if (comments.length >= 5) {
+        console.log(`[Generic Extractor] Found ${comments.length} comments using ${strategy.name}, stopping search`);
+        return comments.slice(0, 20); // Limit to top 20 comments
       }
     }
-
-    if (comments.length > 0) break; // Found some comments, stop trying other patterns
   }
-
-  return comments;
+  
+  console.log(`[Generic Extractor] Total comments extracted: ${comments.length}`);
+  return comments.slice(0, 20); // Always limit to reasonable number
 }
 
 // Worker main logic
