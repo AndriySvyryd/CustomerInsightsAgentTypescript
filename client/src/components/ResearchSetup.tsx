@@ -40,10 +40,11 @@ const TIMEFRAME_OPTIONS = [
   { value: 'last_3_months', label: 'Last 3 months' },
   { value: 'last_6_months', label: 'Last 6 months' },
   { value: 'last_year', label: 'Last year' },
+  { value: 'any_time', label: 'Any time' },
 ];
 
 export default function ResearchSetup({ onSessionCreated, onCancel }: ResearchSetupProps) {
-  const [selectedWebsites, setSelectedWebsites] = useState<string[]>(['reddit', 'twitter']);
+  const [selectedWebsites, setSelectedWebsites] = useState<string[]>([]);
   const [customWebsites, setCustomWebsites] = useState<string[]>([]);
   const [stackoverflowTags, setStackoverflowTags] = useState<string[]>([]);
   const [currentStep, setCurrentStep] = useState<'setup' | 'subreddits' | 'starting'>('setup');
@@ -57,7 +58,7 @@ export default function ResearchSetup({ onSessionCreated, onCancel }: ResearchSe
     resolver: zodResolver(formSchema),
     defaultValues: {
       product: "",
-      timeframe: "last_30_days",
+      timeframe: "last_year",
       websites: [],
       customWebsites: [],
     },
