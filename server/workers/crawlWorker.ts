@@ -116,37 +116,141 @@ async function crawlUrl(url: string, website: string, sessionId: string): Promis
     }
 
     const comments: InsertComment[] = [];
+    const hasSpecialHandler = ['reddit', 'twitter', 'youtube', 'stackoverflow'].includes(website);
 
-    // Basic comment extraction based on website
-    switch (website) {
-      case 'reddit':
-        if (isJson) {
-          comments.push(...await extractRedditComments(content, url));
-        } else {
-          console.error('[Reddit Extractor] Failed to get JSON content for Reddit URL');
-        }
-        break;
-      case 'twitter':
-        const twitterExtractor = getTwitterExtractor();
-        comments.push(...await twitterExtractor.extractTweets(url, sessionId));
-        break;
-      case 'youtube':
-        const youtubeExtractor = getYoutubeExtractor();
-        comments.push(...await youtubeExtractor.extractComments(url, sessionId));
-        break;
-      case 'stackoverflow':
-        comments.push(...await extractStackOverflowComments(content, url));
-        break;
-      default:
-        comments.push(...await extractGenericComments(content, url, website));
-        break;
+    if (hasSpecialHandler) {
+      console.log(`[Dual Extraction] Running both API and generic extraction for ${website}: ${url}`);
+      
+      // Run API extraction and generic extraction in parallel
+      const [apiComments, genericComments] = await Promise.allSettled([
+        extractWithSpecialHandler(website, content, url, sessionId, isJson),
+        extractGenericComments(content, url, website)
+      ]);
+      
+      // Collect results from both extraction methods
+      if (apiComments.status === 'fulfilled') {
+        console.log(`[Dual Extraction] API extraction found ${apiComments.value.length} comments`);
+        comments.push(...apiComments.value);
+      } else {
+        console.log(`[Dual Extraction] API extraction failed:`, apiComments.reason);
+      }
+      
+      if (genericComments.status === 'fulfilled') {
+        console.log(`[Dual Extraction] Generic extraction found ${genericComments.value.length} comments`);
+        comments.push(...genericComments.value);
+      } else {
+        console.log(`[Dual Extraction] Generic extraction failed:`, genericComments.reason);
+      }
+      
+      // Deduplicate the combined results
+      const deduplicatedComments = deduplicateComments(comments);
+      console.log(`[Dual Extraction] Combined: ${comments.length} comments, after deduplication: ${deduplicatedComments.length} comments`);
+      
+      return deduplicatedComments;
+    } else {
+      // For other websites, use generic extraction only
+      comments.push(...await extractGenericComments(content, url, website));
+      return comments;
     }
-
-    return comments;
   } catch (error) {
     console.error(`Error crawling ${url}:`, error);
     return [];
   }
+}
+
+// Helper function to handle API extraction for websites with special handlers
+async function extractWithSpecialHandler(
+  website: string, 
+  content: string, 
+  url: string, 
+  sessionId: string, 
+  isJson: boolean
+): Promise<InsertComment[]> {
+  console.log(`[Special Handler] Extracting from ${website} using API method`);
+  
+  switch (website) {
+    case 'reddit':
+      if (isJson) {
+        return await extractRedditComments(content, url);
+      } else {
+        console.error('[Reddit Extractor] Failed to get JSON content for Reddit URL');
+        return [];
+      }
+    case 'twitter':
+      const twitterExtractor = getTwitterExtractor();
+      return await twitterExtractor.extractTweets(url, sessionId);
+    case 'youtube':
+      const youtubeExtractor = getYoutubeExtractor();
+      return await youtubeExtractor.extractComments(url, sessionId);
+    case 'stackoverflow':
+      return await extractStackOverflowComments(content, url);
+    default:
+      return [];
+  }
+}
+
+// Helper function to deduplicate comments based on content similarity
+function deduplicateComments(comments: InsertComment[]): InsertComment[] {
+  if (comments.length <= 1) return comments;
+  
+  console.log(`[Deduplication] Starting with ${comments.length} comments`);
+  
+  const deduplicated: InsertComment[] = [];
+  const seenContent = new Set<string>();
+  
+  for (const comment of comments) {
+    // Create normalized content for comparison
+    const normalizedContent = comment.content
+      .toLowerCase()
+      .replace(/\s+/g, ' ')
+      .replace(/[^a-z0-9\s]/g, '')
+      .trim();
+    
+    // Skip if content is too short for meaningful comparison
+    if (normalizedContent.length < 20) {
+      deduplicated.push(comment);
+      continue;
+    }
+    
+    // Check for exact duplicates
+    if (seenContent.has(normalizedContent)) {
+      console.log(`[Deduplication] Skipping exact duplicate: ${comment.content.substring(0, 50)}...`);
+      continue;
+    }
+    
+    // Check for near-duplicates (similarity threshold)
+    let isDuplicate = false;
+    const seenContentArray = Array.from(seenContent);
+    for (const seenContentItem of seenContentArray) {
+      if (calculateSimilarity(normalizedContent, seenContentItem) > 0.85) {
+        console.log(`[Deduplication] Skipping similar content: ${comment.content.substring(0, 50)}...`);
+        isDuplicate = true;
+        break;
+      }
+    }
+    
+    if (!isDuplicate) {
+      seenContent.add(normalizedContent);
+      deduplicated.push(comment);
+    }
+  }
+  
+  console.log(`[Deduplication] Reduced from ${comments.length} to ${deduplicated.length} comments`);
+  return deduplicated;
+}
+
+// Simple similarity calculation using Jaccard similarity
+function calculateSimilarity(text1: string, text2: string): number {
+  const words1 = new Set(text1.split(' ').filter(w => w.length > 2));
+  const words2 = new Set(text2.split(' ').filter(w => w.length > 2));
+  
+  const words1Array = Array.from(words1);
+  const words2Array = Array.from(words2);
+  
+  const intersection = new Set(words1Array.filter(x => words2.has(x)));
+  const union = new Set([...words1Array, ...words2Array]);
+  
+  return union.size === 0 ? 0 : intersection.size / union.size;
 }
 
 async function extractRedditComments(jsonData: string, url: string): Promise<InsertComment[]> {
