@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest, queryClient } from "@/lib/queryClient";
+import TextWithLinks from "@/components/TextWithLinks";
 import type { Question } from "@shared/schema";
 
 interface QuestionInterfaceProps {
@@ -148,11 +149,11 @@ export default function QuestionInterface({ sessionId }: QuestionInterfaceProps)
 
                     {question.answer ? (
                       <div className="space-y-3">
-                        <div 
-                          className="text-sm text-card-foreground whitespace-pre-wrap"
-                          data-testid={`answer-${question.id}`}
-                        >
-                          {question.answer}
+                        <div data-testid={`answer-${question.id}`}>
+                          <TextWithLinks 
+                            text={question.answer}
+                            className="text-sm text-card-foreground whitespace-pre-wrap"
+                          />
                         </div>
 
                         {question.sources && Array.isArray(question.sources) && question.sources.length > 0 && (

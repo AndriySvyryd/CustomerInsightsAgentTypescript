@@ -406,5 +406,73 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // Utility endpoint to fetch page titles for link processing
+  app.post('/api/fetch-page-title', async (req, res) => {
+    try {
+      const { url } = req.body;
+      
+      if (!url || typeof url !== 'string') {
+        return res.status(400).json({ error: 'Invalid URL provided' });
+      }
+
+      // Validate URL format
+      let validUrl: URL;
+      try {
+        validUrl = new URL(url);
+        if (validUrl.protocol !== 'http:' && validUrl.protocol !== 'https:') {
+          throw new Error('Invalid protocol');
+        }
+      } catch {
+        return res.status(400).json({ error: 'Invalid URL format' });
+      }
+
+      // Fetch the page
+      const response = await fetch(url, {
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (compatible; CustomerInsightsBot/1.0)',
+        },
+        signal: AbortSignal.timeout(10000), // 10 second timeout
+      });
+
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+
+      const html = await response.text();
+      
+      // Extract title from HTML
+      const titleMatch = html.match(/<title[^>]*>([^<]*)<\/title>/i);
+      const title = titleMatch ? titleMatch[1].trim() : validUrl.hostname;
+      
+      // Clean up the title
+      const cleanTitle = title
+        .replace(/\s+/g, ' ')
+        .replace(/&nbsp;/g, ' ')
+        .replace(/&quot;/g, '"')
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&amp;/g, '&')
+        .trim();
+
+      res.json({ 
+        title: cleanTitle || validUrl.hostname,
+        url: url
+      });
+    } catch (error) {
+      console.error('Error fetching page title:', error);
+      
+      // Fallback to hostname
+      try {
+        const urlObj = new URL(req.body.url);
+        res.json({ 
+          title: urlObj.hostname,
+          url: req.body.url
+        });
+      } catch {
+        res.status(500).json({ error: 'Failed to fetch page title' });
+      }
+    }
+  });
+
   return httpServer;
 }
