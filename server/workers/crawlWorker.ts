@@ -610,46 +610,78 @@ async function extractGenericComments(html: string, url: string, website: string
           .replace(/&#x2F;/g, '/')
           .trim();
         
-        // Very permissive filtering - only skip the most obvious non-content
+        // Enhanced filtering to catch error messages and low-quality content
         const skipPatterns = [
+          // Navigation and UI elements
           /^(home|login|register|about|contact|privacy|terms|subscribe|follow|share)$/i,
           /^(edit|delete|save|cancel|close|open)$/i,
           /^(next|previous|back|more|less|show|hide)$/i,
+          
+          // Error messages and loading states
+          /^(loading|wait|please wait|error|uh oh|oops|sorry)$/i,
+          /\b(error while loading|please reload|something went wrong|page not found)\b/i,
+          /\b(uh oh!\s*there was an error|could not load|failed to load)\b/i,
+          /\b(try again|refresh|reload|network error|server error)\b/i,
+          /\b(400|401|403|404|500|502|503|504)\b/, // HTTP error codes
+          
+          // Empty or near-empty content
           /^\d+$/, // Just numbers
           /^[\s.,;:!?'"()\-\[\]{}]+$/, // Only punctuation
-          /^(©|\(c\)|copyright)$/i,
-          /^(sign in|log in)$/i,
-          /^(loading|wait)$/i,
+          /^[\s]*$/, // Only whitespace
           /^(\s*\n\s*)+$/, // Only whitespace and newlines
+          /^(.)\1{10,}$/, // Repeated characters (like "................")
+          
+          // Copyright and legal
+          /^(©|\(c\)|copyright)$/i,
+          
+          // Common non-content elements
+          /^(sign in|log in|log out|logout|menu|search|filter|sort)$/i,
+          
+          // Too short generic phrases
+          /^.{1,10}$/, // Less than 10 characters
+          
+          // Common placeholder text
+          /^(lorem ipsum|placeholder|example|sample|test|demo)$/i,
         ];
         
         const shouldSkip = skipPatterns.some(pattern => pattern.test(content));
         
-        // Extremely permissive content requirements
-        if (!shouldSkip && content.length >= 15 && content.length <= 8000) {
-          // Ultra-permissive discussion indicators
+        // Better content quality requirements
+        // Check whitespace ratio - skip if more than 70% whitespace
+        const nonWhitespaceChars = content.replace(/\s/g, '').length;
+        const whitespaceRatio = 1 - (nonWhitespaceChars / content.length);
+        const isMostlyWhitespace = whitespaceRatio > 0.7;
+        
+        if (!shouldSkip && !isMostlyWhitespace && content.length >= 20 && content.length <= 8000) {
+          // More selective discussion indicators
           const discussionIndicators = [
             // Basic discussion/issue words
             /\b(issue|problem|error|bug|fix|help|solution|question|answer|comment)\b/i,
             /\b(think|believe|opinion|experience|feel|suggest|recommend|need|want)\b/i,
-            /\b(good|bad|better|worse|best|worst|like|dislike|work|works|working)\b/i,
-            // Technical terms
+            
+            // Technical terms (must be accompanied by other context)
             /\b(code|function|method|class|variable|database|query|api|library|framework)\b/i,
             /\b(version|update|upgrade|install|configure|setup|deploy|build|test)\b/i,
             /\b(entity|core|framework|dotnet|microsoft|github|repository|project)\b/i,
-            // Common sentence structures
-            /[.!?]\s+[A-Z]/, // Multiple sentences
-            /\b(I|we|you|they|me|us|my|our|your|their|this|that|these|those)\b/i,
-            /\b(when|where|why|how|what|which|should|would|could|can|will|may)\b/i,
-            // Questions and interactions
-            /\?/,
-            /\b(thanks|thank you|please|hello|hi)\b/i,
-            // Numbers and versions (often technical discussions)
+            
+            // Personal pronouns with context (more than just the pronoun)
+            /\b(I|we|you|they)\s+\w+\s+\w+/i, // Pronoun followed by at least 2 more words
+            
+            // Questions and interactions with substance
+            /\w+.*\?/, // Question with meaningful content before the ?
+            /\b(thanks|thank you)\s+\w+/i, // Thanks with additional context
+            
+            // Technical discussions - versions, references, etc
             /\b(v?\d+\.\d+|\d{4}|#\d+)\b/,
-            // Code-like patterns
-            /[{}\[\]();]/,
-            // Any content over 80 characters is likely meaningful
-            content.length > 80,
+            
+            // Code-like patterns with surrounding context
+            /\w+[{}\[\]();]\w*/,
+            
+            // Multiple sentences (actual discussion)
+            /[.!?]\s+[A-Z]\w+/,
+            
+            // Only consider longer content meaningful if it has good structure
+            content.length > 100 && (/[.!?]/.test(content) || /\b(and|but|however|therefore|because)\b/i.test(content)),
           ];
           
           const hasDiscussionContent = discussionIndicators.some(indicator => {
@@ -658,23 +690,33 @@ async function extractGenericComments(html: string, url: string, website: string
           });
           
           if (hasDiscussionContent) {
-            const languageCode = detectLanguageHeuristic(content);
-            console.log(`[Generic Extractor] Found content via ${strategy.name} (${content.length} chars):`, content.substring(0, 150) + '...');
+            // Final quality check - ensure content has some structure and isn't fragmented
+            const wordCount = content.split(/\s+/).length;
+            const averageWordLength = (content.replace(/\s/g, '').length) / wordCount;
+            const hasReasonableStructure = wordCount >= 5 && averageWordLength >= 2;
             
-            comments.push({
-              sessionId: '',
-              sourceUrl: url,
-              content,
-              languageCode,
-              website: 'custom',
-              metadata: { 
-                extractedAt: new Date().toISOString(),
-                extractionStrategy: strategy.name,
-                contentLength: content.length
-              }
-            });
+            if (hasReasonableStructure) {
+              const languageCode = detectLanguageHeuristic(content);
+              console.log(`[Generic Extractor] Found quality content via ${strategy.name} (${content.length} chars, ${wordCount} words):`, content.substring(0, 150) + '...');
+              
+              comments.push({
+                sessionId: '',
+                sourceUrl: url,
+                content,
+                languageCode,
+                website: 'custom',
+                metadata: { 
+                  extractedAt: new Date().toISOString(),
+                  extractionStrategy: strategy.name,
+                  contentLength: content.length,
+                  wordCount: wordCount
+                }
+              });
+            } else {
+              console.log(`[Generic Extractor] Rejected content (poor structure, ${wordCount} words, avg ${averageWordLength.toFixed(1)} chars/word):`, content.substring(0, 100) + '...');
+            }
           } else {
-            console.log(`[Generic Extractor] Rejected content (no indicators, ${content.length} chars):`, content.substring(0, 100) + '...');
+            console.log(`[Generic Extractor] Rejected content (no discussion indicators, ${content.length} chars):`, content.substring(0, 100) + '...');
           }
         } else if (!shouldSkip) {
           console.log(`[Generic Extractor] Rejected content (bad length ${content.length}):`, content.substring(0, 80) + '...');
