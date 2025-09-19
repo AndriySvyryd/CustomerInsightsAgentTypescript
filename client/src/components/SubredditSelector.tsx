@@ -196,6 +196,9 @@ export default function SubredditSelector({ sessionId, onSelectionComplete, onSt
         return currentSelected; // Return unchanged state
       }
 
+      // Update the parent immediately with the current count (fix race condition)
+      onSelectionComplete(currentSelected.length);
+      
       saveSelectionsMutation.mutate(currentSelected);
       return currentSelected; // Return unchanged state
     });
