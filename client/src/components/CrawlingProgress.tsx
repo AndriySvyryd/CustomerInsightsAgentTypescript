@@ -240,13 +240,9 @@ export default function CrawlingProgress({ sessionId }: CrawlingProgressProps) {
     if (selectedWebsites.length > 0) {
       if (websiteStats) {
         const initialProgress = selectedWebsites.map(website => {
-          // For custom websites, look for stats with website='custom' but identify by the URL
-          const stat = websiteStats.find(ws => {
-            if (session?.customWebsites?.includes(website)) {
-              return ws.website === 'custom';
-            }
-            return ws.website === website;
-          });
+          // Now that backend returns individual stats for custom websites by their URL,
+          // we can find stats directly by matching the website/URL
+          const stat = websiteStats.find(ws => ws.website === website);
           const retryStatus = retryStatuses.get(website);
           return {
             website,
@@ -750,11 +746,13 @@ export default function CrawlingProgress({ sessionId }: CrawlingProgressProps) {
                   >
                     <div className="flex items-center gap-x-2 min-w-0 flex-1">
                       <div className="flex items-center gap-x-2">
-                        {source.website === 'custom' ? (
-                          <Globe className="w-4 h-4 text-chart-1" />
-                        ) : (
-                          <i className={`${getSourceIcon(source.website)} text-sm`} />
-                        )}
+                        <div className="flex items-center">
+                          {/* Use helper function that already handles custom websites correctly */}
+                          {(() => {
+                            const IconComponent = getSourceIcon(source.website);
+                            return <IconComponent className="w-4 h-4 text-chart-1" />;
+                          })()}
+                        </div>
                         <span className="text-sm font-medium text-foreground">
                           {getSourceName(source.website)}
                         </span>

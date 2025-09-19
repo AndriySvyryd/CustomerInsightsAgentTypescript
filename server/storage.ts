@@ -389,12 +389,18 @@ export class DatabaseStorage implements IStorage {
   }>> {
     const stats = await db
       .select({
-        website: comments.website,
+        website: sql<string>`CASE 
+          WHEN ${comments.website} = 'custom' THEN ${comments.sourceUrl}
+          ELSE ${comments.website}
+        END`,
         count: sql<number>`count(*)::int`,
       })
       .from(comments)
       .where(eq(comments.sessionId, sessionId))
-      .groupBy(comments.website);
+      .groupBy(sql`CASE 
+        WHEN ${comments.website} = 'custom' THEN ${comments.sourceUrl}
+        ELSE ${comments.website}
+      END`);
     
     return stats;
   }
