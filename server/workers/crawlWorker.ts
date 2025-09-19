@@ -646,13 +646,8 @@ async function extractGenericComments(html: string, url: string, website: string
         
         const shouldSkip = skipPatterns.some(pattern => pattern.test(content));
         
-        // Better content quality requirements
-        // Check whitespace ratio - skip if more than 70% whitespace
-        const nonWhitespaceChars = content.replace(/\s/g, '').length;
-        const whitespaceRatio = 1 - (nonWhitespaceChars / content.length);
-        const isMostlyWhitespace = whitespaceRatio > 0.7;
-        
-        if (!shouldSkip && !isMostlyWhitespace && content.length >= 20 && content.length <= 8000) {
+        // Content quality requirements (allow whitespace-heavy content but clean it up)
+        if (!shouldSkip && content.length >= 20 && content.length <= 8000) {
           // More selective discussion indicators
           const discussionIndicators = [
             // Basic discussion/issue words
@@ -696,20 +691,27 @@ async function extractGenericComments(html: string, url: string, website: string
             const hasReasonableStructure = wordCount >= 5 && averageWordLength >= 2;
             
             if (hasReasonableStructure) {
-              const languageCode = detectLanguageHeuristic(content);
-              console.log(`[Generic Extractor] Found quality content via ${strategy.name} (${content.length} chars, ${wordCount} words):`, content.substring(0, 150) + '...');
+              // Clean up excessive whitespace before indexing
+              const cleanedContent = content
+                .replace(/\s+/g, ' ')  // Replace multiple whitespace with single space
+                .replace(/\n\s*\n/g, '\n') // Remove empty lines
+                .trim();
+              
+              const languageCode = detectLanguageHeuristic(cleanedContent);
+              console.log(`[Generic Extractor] Found quality content via ${strategy.name} (${cleanedContent.length} chars, ${wordCount} words):`, cleanedContent.substring(0, 150) + '...');
               
               comments.push({
                 sessionId: '',
                 sourceUrl: url,
-                content,
+                content: cleanedContent,
                 languageCode,
                 website: 'custom',
                 metadata: { 
                   extractedAt: new Date().toISOString(),
                   extractionStrategy: strategy.name,
-                  contentLength: content.length,
-                  wordCount: wordCount
+                  contentLength: cleanedContent.length,
+                  wordCount: wordCount,
+                  originalLength: content.length
                 }
               });
             } else {
