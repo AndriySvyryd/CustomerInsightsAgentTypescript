@@ -22,7 +22,7 @@ import {
   type InsertSelectedSubreddit
 } from "@shared/schema";
 import { db } from "./db";
-import { eq, desc, and, sql } from "drizzle-orm";
+import { eq, desc, and, sql, inArray } from "drizzle-orm";
 
 export interface IStorage {
   // Research Sessions
@@ -507,7 +507,7 @@ export class DatabaseStorage implements IStorage {
         const batch = duplicateIdsToDelete.slice(i, i + batchSize);
         const deleteResult = await db
           .delete(comments)
-          .where(sql`${comments.id} = ANY(${batch})`);
+          .where(inArray(comments.id, batch));
         
         totalDeleted += batch.length;
       }
